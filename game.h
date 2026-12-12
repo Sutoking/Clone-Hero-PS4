@@ -1,9 +1,4 @@
-// ============================================================================
-// game.h - PS4 Guitar Hero / Clone Hero 1080p60 Core Engine
-// Authentic Clone Hero Hit Window (±70ms), HOPO Coyote Timing, Star Power
-// Phrases, Sustain Tick Scoring, Star Rating (1-7 Stars), & Miss Patterns
-// Optimized O(1) active-window note processing for locked 60 FPS on PS4
-// ============================================================================
+// Five-fret scoring for the PS4 Riffmaster build.
 #pragma once
 #include <vector>
 #include <string>
@@ -20,6 +15,7 @@ struct Note {
     bool hit = false;
     bool missed = false;
     bool sustainActive = false;
+    bool isTap = false;
 };
 
 struct Section {
@@ -39,7 +35,11 @@ struct LyricLine {
     std::vector<LyricWord> words;
 };
 
+struct BeatSegment {
+    double time, beat, bpm; // absolute seconds and quarter notes at this tempo change
+};
 struct Chart {
+    std::vector<BeatSegment> tempos;
     std::vector<Note> notes;
     std::vector<Section> sections;
     std::vector<LyricLine> lyrics;
@@ -79,12 +79,27 @@ struct Game {
     int lastHitMask = 0;
     double lastUpdateTime = 0.0;
 
-    // Clone Hero Hit Windows (Expert = ±70ms = 140ms total window)
+    // Timing is independent of both calibration and visual scroll speed.
+    struct Pending { int index = -1; double until = 0; } pending;
+    double fretGrace = .032, followGrace = .045, coveredUntil = -10;
+    int previousHeld = 0;
+    bool articulated = false;
+    static double windowFor(int diff, int profile) {
+        constexpr int base[] = {85,78,74,70};
+        constexpr int extra[] = {0,10,20};
+        return .001 * (base[std::clamp(diff,0,3)] + extra[std::clamp(profile,0,2)]);
+    }
+    void clearInput() {
+        pending = {};
+        coveredUntil = -10;
+        previousHeld = 0;
+        articulated = false;
+    }
     double hitWindow = 0.070;
     double missWindow = 0.070;
     int difficulty = 1; // 0=Easy, 1=Medium, 2=Hard, 3=Expert
 
-    void reset(Chart* chartPtr, int diff) {
+    void reset(Chart* chartPtr, int diff, int profile = 1) {
         ch = chartPtr;
         first = 0;
         score = 0;
@@ -109,11 +124,10 @@ struct Game {
         lastUpdateTime = 0.0;
         difficulty = diff;
 
-        // Clone Hero hit window scaling by difficulty (±70ms on Expert)
-        if (diff == 0)      { hitWindow = 0.085; missWindow = 0.085; }
-        else if (diff == 1) { hitWindow = 0.078; missWindow = 0.078; }
-        else if (diff == 2) { hitWindow = 0.074; missWindow = 0.074; }
-        else                { hitWindow = 0.070; missWindow = 0.070; }
+        clearInput();
+        hitWindow = missWindow = windowFor(diff, profile);
+        fretGrace = profile == 0 ? .020 : profile == 1 ? .032 : .040;
+        followGrace = profile == 0 ? .030 : profile == 1 ? .045 : .055;
 
         if (ch) {
             double maxEnd = 10.0;
@@ -141,6 +155,9 @@ struct Game {
         guitarMuted = false;
         guitarMuteEndTime = -10.0;
         sustainScoreCarry = 0.0;
+        clearInput();
+        lastHitTime = lastOverstrumTime = -10;
+        for (auto& flame : laneFlameTime) flame = -10;
         lastUpdateTime = targetTime;
         for (size_t i = 0; i < ch->notes.size(); i++) {
             if (ch->notes[i].time < targetTime - 0.10) {
@@ -254,6 +271,9 @@ struct Game {
 
     // O(1) localized check if this note completes a Star Power phrase (supports active SP overlap/recharge!)
     void registerHit(Note& n, size_t noteIdx, double t) {
+        pending = {};
+        coveredUntil = -10;
+        articulated = false;
         n.hit = true;
         n.sustainActive = (n.sustain > 0.05);
         notesHit++;
@@ -327,59 +347,102 @@ struct Game {
         }
     }
 
-    void strum(double t, int held, int justPressed = 0, bool isTapEvent = false) {
+    void overstrum(double t) {
+        combo = 0;
+        overstrums++;
+        flubEvents++;
+        guitarMuted = true;
+        guitarMuteEndTime = t + 0.55;
+        rockMeter = std::max(0, rockMeter - 2);
+        lastOverstrumTime = t;
+        coveredUntil = -10;
+    }
+
+    // Settle a strum against the original target only. A second physical
+    // stroke is a new event, never another attempt at the same buffered hit.
+    bool settle(double t, int held, bool newStroke) {
+        if (pending.index < 0) return false;
+        const int idx = pending.index;
+        Note& n = ch->notes[idx];
+        if (newStroke || t > pending.until + 1e-8) {
+            const double expired = pending.until;
+            pending = {};
+            overstrum(std::min(t, expired));
+            return false;
+        }
+        if (matchesFrets(n.mask, held, 0, false, difficulty)) registerHit(n, idx, t);
+        return true;
+    }
+
+    void judge(double t, int held, bool stroke, bool allTaps) {
         if (!ch) return;
+        held &= 31;
+        if (held != previousHeld) articulated = true;
+        previousHeld = held;
+        if (settle(t, held, stroke)) return;
 
-        int bestIdx = -1;
-        double bestAbs = 999.0;
-
-        // Only scan notes within hitWindow of current time (breaks immediately past window)
-        for (size_t i = first; i < ch->notes.size(); i++) {
+        // Front-to-back order prevents a transition from collecting later
+        // notes while an earlier strum is still unresolved.
+        int target = -1;
+        for (size_t i = first; i < ch->notes.size(); ++i) {
             Note& n = ch->notes[i];
             if (n.hit || n.missed) continue;
-            double diff = n.time - t;
-            if (diff > hitWindow) break;
-            double ad = std::fabs(diff);
-            if (ad <= hitWindow) {
-                // In Clone Hero / YARG, tapping only hits HOPO/Tap notes (or any note when tapMode is on)
-                if (isTapEvent && !n.isHopo && combo == 0) {
-                    // Allow tap-mode to hit first note too
-                }
-                if (matchesFrets(n.mask, held, justPressed, isTapEvent, difficulty)) {
-                    bestIdx = (int)i;
-                    break;
-                }
-                if (ad < bestAbs) {
-                    bestAbs = ad;
-                    bestIdx = (int)i;
-                }
+            if (n.time > t + hitWindow + 1e-8) break;
+            // Expire earlier notes before processing the next input, even if
+            // both were queued during a slow frame. A miss breaks a HOPO chain.
+            if (t >= 0 && t - n.time > missWindow + 1e-8) {
+                n.missed = true;
+                combo = 0;
+                misses++;
+                flubEvents++;
+                coveredUntil = -10;
+                guitarMuted = true;
+                guitarMuteEndTime = t + .55;
+                rockMeter = std::max(0, rockMeter - 3);
+                if (n.isStarPower) cancelStarPowerPhrase(i, n.spPhraseId);
+                continue;
             }
+            if (t - n.time <= missWindow + 1e-8) target = static_cast<int>(i);
+            break;
         }
-
-        if (bestIdx >= 0) {
-            Note& n = ch->notes[bestIdx];
-            if (matchesFrets(n.mask, held, justPressed, isTapEvent, difficulty)) {
-                registerHit(n, (size_t)bestIdx, t);
+        if (target >= 0) {
+            Note& n = ch->notes[target];
+            if (matchesFrets(n.mask, held, 0, false, difficulty)) {
+                if (stroke) {
+                    registerHit(n, target, t);
+                    return;
+                }
+                const bool canLegato = n.isTap || allTaps || (n.isHopo && combo > 0);
+                // Holding a repeated note never farms a trill. Pull-offs,
+                // including releases to an open string, are real transitions.
+                if (canLegato && articulated) {
+                    registerHit(n, target, t);
+                    // Pre-fretting can auto-hit at the front of the window.
+                    // A deliberate on-beat strum still belongs to that note.
+                    coveredUntil = std::max(t + followGrace, n.time + .012);
+                }
                 return;
             }
         }
-
-        // Authentic Clone Hero / YARG Overstrum Penalty + Guitar Hero Flub Trigger
-        if (!isTapEvent) {
-            combo = 0;
-            overstrums++;
-            flubEvents++;
-            guitarMuted = true;
-            guitarMuteEndTime = t + 0.55; // Auto-bounce back audio after 0.55s or on next hit!
-            rockMeter = std::max(0, rockMeter - 2);
-            lastOverstrumTime = t;
+        if (!stroke) return;
+        // A strum immediately following a legato hit can finish that gesture
+        // once. A valid next note always takes precedence, even in fast runs.
+        if (t <= coveredUntil + 1e-8 && matchesFrets(lastHitMask, held, 0, false, difficulty)) {
+            coveredUntil = -10;
+            return;
         }
+        if (target >= 0) pending = {target, t + fretGrace};
+        else overstrum(t);
+    }
+
+    void strum(double t, int held, int /*justPressed*/ = 0, bool isTapEvent = false) {
+        judge(t, held, !isTapEvent, isTapEvent);
     }
 
     void update(double now, int held = 0, bool tapMode = false, float whammyAmt = 0.0f) {
         if (!ch) return;
-        // Never evaluate notes or miss logic during pre-song lead-in (now < -0.05)!
-        // Guarantees early notes are NEVER falsely marked as missed or drawn greyed-out on song launch!
+        judge(now, held, false, tapMode);
+        // Skip sustain scoring and meter drain during the lead-in.
         if (now < -0.05) {
             lastUpdateTime = now;
             return;
@@ -425,28 +488,20 @@ struct Game {
 
             if (diff > 0.15) break;
 
-            // Clone Hero / YARG HOPO Single-Note Pre-Hold Catch
-            // Single HOPOs auto-hit when combo > 0 and frets are held across strikeline (never chords or passive hold in tap mode!)
-            if (!n.hit && !n.missed && n.isHopo && combo > 0 && ((n.mask & 0x1F) & ((n.mask & 0x1F) - 1)) == 0) {
-                if (diff <= 0.025 && diff >= -hitWindow) {
-                    if (matchesFrets(n.mask, held, 0, false, difficulty)) {
-                        registerHit(n, i, now);
-                    }
-                }
-            }
-
             // Sustain tail scoring & early-release handling (releasing sustain early does NOT break combo!)
             if (n.hit && n.sustainActive) {
+                if (now < n.time) continue;
                 if (now <= n.time + n.sustain) {
                     int noteLanes = n.mask & 0x1F;
-                    bool stillHeld = (n.mask & 32) ? true : ((held & noteLanes) == noteLanes);
+                    bool stillHeld = (n.mask & 32) ? (held == 0) : ((held & noteLanes) == noteLanes);
                     if (stillHeld) {
                         int gems = 0;
                         for (int l = 0; l < 5; l++) if (noteLanes & (1 << l)) gems++;
                         if (n.mask & 32) gems = 1;
                         double bpm = (ch->bpm > 20.0) ? ch->bpm : 120.0;
                         double ptsPerSec = 25.0 * (bpm / 120.0) * std::max(1, gems) * activeMultiplier();
-                        sustainScoreCarry += dt * ptsPerSec;
+                        const double heldSec = std::min(dt, now - std::max(n.time, 0.0));
+                        sustainScoreCarry += heldSec * ptsPerSec;
                         if (sustainScoreCarry >= 1.0) {
                             int pts = (int)sustainScoreCarry;
                             score += pts;
@@ -454,7 +509,7 @@ struct Game {
                         }
                         if (n.isStarPower) {
                             double spRate = 3.5 + (double)std::clamp(whammyAmt, 0.0f, 1.0f) * 8.5;
-                            starPower = std::min(100.0, starPower + dt * spRate);
+                            starPower = std::min(100.0, starPower + heldSec * spRate);
                         }
                     } else if (now - n.time > 0.10) {
                         // Letting off an already-hit extended note early ONLY stops extra tail points;
@@ -463,20 +518,6 @@ struct Game {
                     }
                 } else {
                     n.sustainActive = false;
-                }
-            }
-
-            // Note Pass Miss (slipped past back of strikeline window)
-            if (!n.hit && !n.missed && now >= 0.0 && (now - n.time) > missWindow) {
-                n.missed = true;
-                combo = 0;
-                misses++;
-                flubEvents++;
-                guitarMuted = true;
-                guitarMuteEndTime = now + 0.55; // Auto-bounce back after 0.55s or on next hit!
-                rockMeter = std::max(0, rockMeter - 3);
-                if (n.isStarPower && n.spPhraseId > 0) {
-                    cancelStarPowerPhrase(i, n.spPhraseId);
                 }
             }
         }

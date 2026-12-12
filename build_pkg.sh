@@ -74,7 +74,7 @@ else:
     print("01.36")
 ' "$BUILD_VER")"
 
-PKG_FILENAME="CloneHero-Riffmaster-${BUILD_VER}-R1.pkg"
+PKG_FILENAME="CloneHero-Riffmaster-${BUILD_VER}-R2.pkg"
 NEXT_BUILD_VER="$(python3 -c '
 import sys, re
 v = sys.argv[1]
@@ -358,7 +358,7 @@ rm -f "$BUILD_DIR/ps4_main.o" "$BUILD_DIR/hero.elf" "$BUILD_DIR/hero.oelf"
 
 clang++ --target=x86_64-pc-freebsd12-elf -std=c++17 -fPIC -O3 -msse4.1 -ffast-math -fno-exceptions -fno-rtti \
     -DBUILD_VERSION_STR="\"v${BUILD_VER}\"" \
-    -DBUILD_FULL_STR="\"RIFFMASTER R1 / v${BUILD_VER}\"" \
+    -DBUILD_FULL_STR="\"RIFFMASTER R2 / v${BUILD_VER}\"" \
     -DHAVE_BEARSSL=1 \
     -DHAVE_OPENH264=1 \
     -isysroot "$OO_PS4_TOOLCHAIN" \
@@ -499,11 +499,11 @@ if [ -n "${PKG_TOOL:-}" ] && [ -x "$PKG_TOOL" ]; then
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" APP_VER --type Utf8 --maxsize 8 --value "$BUILD_VER_SFO"
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" ATTRIBUTE --type Integer --maxsize 4 --value 0
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" CATEGORY --type Utf8 --maxsize 4 --value "gd"
-    "$PKG_TOOL" sfo_setentry "$SFO_PATH" CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-RIFM01630_00-RIFFMASTER000001"
+    "$PKG_TOOL" sfo_setentry "$SFO_PATH" CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-RIFM01631_00-RIFFMASTER000002"
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" SYSTEM_VER --type Integer --maxsize 4 --value 0
-    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE --type Utf8 --maxsize 128 --value "Clone Hero PS4 - Riffmaster"
-    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE_ID --type Utf8 --maxsize 12 --value "RIFM01630"
+    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE --type Utf8 --maxsize 128 --value "Clone Hero PS4 - Riffmaster R2"
+    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE_ID --type Utf8 --maxsize 12 --value "RIFM01631"
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" VERSION --type Utf8 --maxsize 8 --value "$BUILD_VER_SFO"
 else
     # Python fallback using standard Sony PSF format flags
@@ -516,11 +516,11 @@ entries = [
     ("APP_VER",         0x0204, 8,   build_ver_sfo.encode('ascii')[:7] + b"\x00"),
     ("ATTRIBUTE",       0x0404, 4,   struct.pack('<I', 0)),
     ("CATEGORY",        0x0204, 4,   b"gd\x00"),
-    ("CONTENT_ID",      0x0204, 48,  b"IV0000-RIFM01630_00-RIFFMASTER000001\x00"),
+    ("CONTENT_ID",      0x0204, 48,  b"IV0000-RIFM01631_00-RIFFMASTER000002\x00"),
     ("DOWNLOAD_DATA_SIZE", 0x0404, 4, struct.pack('<I', 0)),
     ("SYSTEM_VER",      0x0404, 4,   struct.pack('<I', 0)),
-    ("TITLE",           0x0204, 128, b"Clone Hero PS4 - Riffmaster\x00"),
-    ("TITLE_ID",        0x0204, 12,  b"RIFM01630\x00"),
+    ("TITLE",           0x0204, 128, b"Clone Hero PS4 - Riffmaster R2\x00"),
+    ("TITLE_ID",        0x0204, 12,  b"RIFM01631\x00"),
     ("VERSION",         0x0204, 8,   build_ver_sfo.encode('ascii')[:7] + b"\x00"),
 ]
 entries.sort(key=lambda x: x[0])
@@ -596,7 +596,7 @@ gp4 = f'''<?xml version="1.0" encoding="utf-8" standalone="yes"?>
     <volume_type>pkg_ps4_app</volume_type>
     <volume_id>PS4VOLUME</volume_id>
     <volume_ts>{ts}</volume_ts>
-    <package content_id="IV0000-RIFM01630_00-RIFFMASTER000001" passcode="00000000000000000000000000000000" storage_type="digital50" app_type="full"/>
+    <package content_id="IV0000-RIFM01631_00-RIFFMASTER000002" passcode="00000000000000000000000000000000" storage_type="digital50" app_type="full"/>
     <chunk_info chunk_count="1" scenario_count="1">
       <chunks>
         <chunk id="0" layer_no="0" label="Chunk #0"/>
@@ -628,13 +628,13 @@ for cand in "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" "$(command -v PkgTool.Cor
 done
 
 export DOTNET_SYSTYPE_DISABLE=1
-rm -f "$SCRIPT_DIR/IV0000-RIFM01630_00-RIFFMASTER000001.pkg"
+rm -f "$SCRIPT_DIR/IV0000-RIFM01631_00-RIFFMASTER000002.pkg"
 "$PKG_TOOL" pkg_build "$GP4_PATH" "$SCRIPT_DIR"
-test -s "$SCRIPT_DIR/IV0000-RIFM01630_00-RIFFMASTER000001.pkg"
+test -s "$SCRIPT_DIR/IV0000-RIFM01631_00-RIFFMASTER000002.pkg"
 
-# Rename generated IV0000-RIFM01630_00-RIFFMASTER000001.pkg to versioned hero_vX.XX.pkg + hero.pkg
-if [ -f "$SCRIPT_DIR/IV0000-RIFM01630_00-RIFFMASTER000001.pkg" ]; then
-    mv -f "$SCRIPT_DIR/IV0000-RIFM01630_00-RIFFMASTER000001.pkg" "$SCRIPT_DIR/$PKG_FILENAME"
+# Rename generated IV0000-RIFM01631_00-RIFFMASTER000002.pkg to versioned hero_vX.XX.pkg + hero.pkg
+if [ -f "$SCRIPT_DIR/IV0000-RIFM01631_00-RIFFMASTER000002.pkg" ]; then
+    mv -f "$SCRIPT_DIR/IV0000-RIFM01631_00-RIFFMASTER000002.pkg" "$SCRIPT_DIR/$PKG_FILENAME"
     cp -f "$SCRIPT_DIR/$PKG_FILENAME" "$SCRIPT_DIR/hero.pkg"
 fi
 

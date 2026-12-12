@@ -80,13 +80,13 @@ inline std::string parseSectionEvent(const std::string& raw) {
 
 // Ensures Easy (0), Medium (1), Hard (2), and Expert (3) have distinct, playable note density & fret limits
 inline void applyDifficultyFilter(Chart& chart, int diffIdx, bool wasFallbackFromExpert) {
-    if (diffIdx >= 3 || chart.notes.empty()) return;
+    if (!wasFallbackFromExpert || diffIdx >= 3 || chart.notes.empty()) return;
 
     // Minimum spacing between notes when downsampling or smoothing lower difficulties
     double minGap = 0.0;
-    if (diffIdx == 0) minGap = wasFallbackFromExpert ? 0.38 : 0.24;
-    else if (diffIdx == 1) minGap = wasFallbackFromExpert ? 0.24 : 0.14;
-    else if (diffIdx == 2) minGap = wasFallbackFromExpert ? 0.14 : 0.0;
+    if (diffIdx == 0) minGap = 0.38;
+    else if (diffIdx == 1) minGap = 0.24;
+    else if (diffIdx == 2) minGap = 0.14;
 
     std::vector<Note> filtered;
     filtered.reserve(chart.notes.size());
@@ -121,7 +121,7 @@ inline void applyDifficultyFilter(Chart& chart, int diffIdx, bool wasFallbackFro
             int newMask = 0;
             for (int l = 0; l < 4; l++) {
                 if (mask & (1 << l)) {
-                    if (activeCount < (wasFallbackFromExpert ? 1 : 2)) {
+                    if (activeCount < 1) {
                         newMask |= (1 << l);
                         activeCount++;
                     }
@@ -181,7 +181,37 @@ inline void assignStarPowerPhrases(Chart& chart) {
 }
 
 
-inline bool loadChart(const std::string& path, int diffIdx, Chart& out) {
+// Chart formats express the HOPO threshold in ticks, independent of tempo.
+inline unsigned hopoLimit(const std::string& path, unsigned resolution, bool midi, const std::string& iniPath) {
+    auto ini = loadSongIni(iniPath.empty() ? path.substr(0, path.find_last_of("/\\") + 1) + "song.ini" : iniPath);
+    int freq = atoi(ini["hopo_frequency"].c_str());
+    if (freq > 0) return freq;
+    auto eighth = ini["eighthnote_hopo"];
+    for (char& c : eighth) c = (char)tolower((unsigned char)c);
+    if (eighth == "true" || eighth == "1") return resolution / 2;
+    return midi ? resolution / 3 + 1 : unsigned(65ULL * resolution / 192);
+}
+
+inline bool naturalHopo(int mask, int prevMask, unsigned gap, unsigned limit) {
+    return prevMask && mask != prevMask && !(mask & (mask - 1)) && gap <= limit;
+}
+
+// Intervals are half-open, so the first gem after a marker stays unchanged.
+struct MarkerSpans {
+    std::map<uint32_t, uint32_t> ends;
+    bool active(uint32_t tick) const {
+        auto it = ends.upper_bound(tick);
+        return it != ends.begin() && tick < (--it)->second;
+    }
+    void markStar(Note& n, uint32_t tick) const {
+        if (!active(tick)) return;
+        n.isStarPower = true;
+        auto it = ends.upper_bound(tick);
+        n.spPhraseId = int((--it)->first % 2147483647u) + 1;
+    }
+};
+
+inline bool loadChart(const std::string& path, int diffIdx, Chart& out, const std::string& iniPath = {}) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
@@ -239,6 +269,8 @@ inline bool loadChart(const std::string& path, int diffIdx, Chart& out) {
     struct Tempo { int tick; double bpm; double time; };
     std::vector<Tempo> tempos = {{0, 120.0, 0.0}};
     std::map<int, std::pair<int, int>> famDiffNotes[NUM_FAMILIES][4];
+    std::map<int, int> modifiers[NUM_FAMILIES][4];
+    MarkerSpans phrases[NUM_FAMILIES][4];
     std::vector<std::pair<int, std::string>> rawSections;
     struct RawLyricEv { int tick; std::string text; bool isStart; bool isEnd; };
     std::vector<RawLyricEv> rawLyrics;
@@ -312,12 +344,18 @@ inline bool loadChart(const std::string& path, int diffIdx, Chart& out) {
                 for (int d = 0; d < 4; d++) {
                     if (curSec == secFamilies[fam][d]) {
                         int tick = 0, lane = 0, sus = 0;
-                        if (sscanf(s, "%d = N %d %d", &tick, &lane, &sus) == 3) {
+                        if (sscanf(s, "%d = S %d %d", &tick, &lane, &sus) == 3 && lane == 2 && sus > 0) {
+                            phrases[fam][d].ends[tick] = uint32_t(tick) + sus;
+                        } else if (sscanf(s, "%d = N %d %d", &tick, &lane, &sus) == 3) {
                             if (lane >= 0 && lane <= 4) {
                                 famDiffNotes[fam][d][tick].first |= (1 << lane);
                                 if (sus > famDiffNotes[fam][d][tick].second) famDiffNotes[fam][d][tick].second = sus;
+                            } else if (fam <= 4 && (lane == 5 || lane == 6)) {
+                                modifiers[fam][d][tick] |= lane == 5 ? 1 : 2;
                             } else if (lane == 7) {
-                                famDiffNotes[fam][d][tick].first |= (1 << 5);
+                                auto& open = famDiffNotes[fam][d][tick];
+                                open.first |= 32;
+                                open.second = std::max(open.second, sus);
                             } else if (fam == 5 && lane == 8) {
                                 // GHL White 3 -> map to lane 4
                                 famDiffNotes[fam][d][tick].first |= (1 << 4);
@@ -344,7 +382,7 @@ inline bool loadChart(const std::string& path, int diffIdx, Chart& out) {
             if (!famDiffNotes[fam][d].empty()) {
                 chosenFam = fam;
                 chosenDiff = d;
-                wasFallback = (d != clampedDiff);
+                wasFallback = (d > clampedDiff);
                 break;
             }
         }
@@ -363,6 +401,12 @@ inline bool loadChart(const std::string& path, int diffIdx, Chart& out) {
     };
 
     out.bpm = bpm;
+    out.tempos.clear();
+    for (auto& t : tempos) out.tempos.push_back({t.time + offset, t.tick / res, t.bpm});
+    int prevTick = 0, prevMask = 0;
+    const auto limit = hopoLimit(path, (unsigned)res, false, iniPath);
+    auto& flags = modifiers[chosenFam][chosenDiff];
+    auto& stars = phrases[chosenFam][chosenDiff];
     out.notes.clear();
     for (auto& kv : famDiffNotes[chosenFam][chosenDiff]) {
         if (kv.second.first == 0) continue;
@@ -372,6 +416,15 @@ inline bool loadChart(const std::string& path, int diffIdx, Chart& out) {
         double endSec = std::max(n.time, tickToSec(kv.first + kv.second.second));
         n.sustain = endSec - n.time;
         if (n.sustain < 0.08) n.sustain = 0.0;
+        if (chosenFam <= 4) {
+            const int mod = flags.count(kv.first) ? flags.at(kv.first) : 0;
+            n.isTap = (mod & 2) != 0;
+            bool natural = naturalHopo(n.mask, prevMask, kv.first - prevTick, limit);
+            n.isHopo = !n.isTap && (natural != bool(mod & 1));
+            prevTick = kv.first;
+            prevMask = n.mask;
+        }
+        stars.markStar(n, kv.first);
         out.notes.push_back(n);
     }
 
@@ -463,7 +516,7 @@ inline bool loadChart(const std::string& path, int diffIdx, Chart& out) {
     }
 
     applyDifficultyFilter(out, clampedDiff, wasFallback);
-    assignStarPowerPhrases(out);
+    if (stars.ends.empty()) assignStarPowerPhrases(out);
     return !out.notes.empty();
 }
 
@@ -483,7 +536,7 @@ inline uint32_t readVLQ(const uint8_t*& p, const uint8_t* end) {
     return v;
 }
 
-inline bool loadMidi(const std::string& path, int diffIdx, Chart& out, std::string* usedTrack = nullptr) {
+inline bool loadMidi(const std::string& path, int diffIdx, Chart& out, std::string* usedTrack = nullptr, const std::string& iniPath = {}) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
@@ -727,10 +780,17 @@ inline bool loadMidi(const std::string& path, int diffIdx, Chart& out, std::stri
     int clampedDiff = std::max(0, std::min(3, diffIdx));
     const int bases[4] = {60, 72, 84, 96};
 
+    const auto limit = hopoLimit(path, division, true, iniPath);
     for (int gIdx : candTracks) {
+        const auto& name = tracks[gIdx].upperName;
+        const bool guitar = name == "T1 GEMS" || name == "PART GUITAR" ||
+            name == "PART GUITAR COOP" || name == "PART LEAD" ||
+            name == "PART RHYTHM" || name == "PART BASS" || name == "PART KEYS";
         for (int attempt = 0; attempt < 5; attempt++) {
             bool foldAnyPitch = (attempt == 4);
-            int d = (attempt == 0) ? clampedDiff : (attempt < 4 ? (3 - (attempt - 1)) : clampedDiff);
+            int d = (attempt == 0 || foldAnyPitch) ? clampedDiff : 4 - attempt;
+            if (attempt > 0 && !foldAnyPitch && d <= clampedDiff) --d;
+            if (guitar && foldAnyPitch) continue; // chart markers are never playable pitches
             int basePitch = bases[d];
             std::map<uint32_t, std::pair<int, uint32_t>> grouped;
             std::map<int, uint32_t> activePitches;
@@ -740,64 +800,70 @@ inline bool loadMidi(const std::string& path, int diffIdx, Chart& out, std::stri
             uint32_t curTick = 0;
             uint8_t runSt = 0;
 
+            MarkerSpans forceHopo, forceStrum, taps, open, stars;
+            bool enhanced = false;
             while (p < end) {
                 curTick += readVLQ(p, end);
                 if (p >= end) break;
                 uint8_t st = *p;
                 if (st >= 0x80) { runSt = st; p++; } else st = runSt;
                 uint8_t ev = st & 0xF0;
-
                 if (st == 0xFF) {
                     if (p >= end) break;
-                    p++;
-                    uint32_t mlen = readVLQ(p, end);
-                    p += mlen;
+                    uint8_t type = *p++;
+                    uint32_t len = readVLQ(p, end);
+                    if (len > size_t(end - p)) break;
+                    if (type == 1 && len <= 32 &&
+                        std::string((const char*)p, len).find("ENHANCED_OPENS") != std::string::npos)
+                        enhanced = true;
+                    p += len;
                 } else if (st == 0xF0 || st == 0xF7) {
-                    uint32_t slen = readVLQ(p, end);
-                    p += slen;
-                } else if (ev == 0x90 && p + 2 <= end) {
-                    int pitch = *p++;
-                    int vel = *p++;
-                    if (vel > 0) {
+                    uint32_t len = readVLQ(p, end);
+                    if (len > size_t(end - p)) break;
+                    if (guitar && len >= 7 && !memcmp(p, "PS\0\0", 4) &&
+                        (p[4] == d || p[4] == 0xff) && (p[5] == 1 || p[5] == 4)) {
+                        auto& spans = p[5] == 1 ? open : taps;
+                        if (p[6] == 1) spans.ends[curTick] = UINT32_MAX;
+                        else if (!spans.ends.empty()) spans.ends.rbegin()->second = curTick;
+                    }
+                    p += len;
+                } else if ((ev == 0x90 || ev == 0x80) && end - p >= 2) {
+                    int pitch = *p++, vel = *p++;
+                    if (ev == 0x90 && vel > 0) {
                         activePitches[pitch] = curTick;
-                    } else if (activePitches.count(pitch)) {
-                        uint32_t sTick = activePitches[pitch];
-                        activePitches.erase(pitch);
-                        if (!foldAnyPitch) {
-                            if (pitch >= basePitch && pitch <= basePitch + 4) {
-                                grouped[sTick].first |= (1 << (pitch - basePitch));
-                                grouped[sTick].second = std::max(grouped[sTick].second, curTick - sTick);
-                            }
-                        } else if (pitch >= 36 && pitch <= 108) {
-                            grouped[sTick].first |= (1 << (pitch % 5));
-                            grouped[sTick].second = std::max(grouped[sTick].second, curTick - sTick);
-                        }
+                        continue;
                     }
-                } else if (ev == 0x80 && p + 2 <= end) {
-                    int pitch = *p++;
-                    p++;
-                    if (activePitches.count(pitch)) {
-                        uint32_t sTick = activePitches[pitch];
-                        activePitches.erase(pitch);
-                        if (!foldAnyPitch) {
-                            if (pitch >= basePitch && pitch <= basePitch + 4) {
-                                grouped[sTick].first |= (1 << (pitch - basePitch));
-                                grouped[sTick].second = std::max(grouped[sTick].second, curTick - sTick);
-                            }
-                        } else if (pitch >= 36 && pitch <= 108) {
-                            grouped[sTick].first |= (1 << (pitch % 5));
-                            grouped[sTick].second = std::max(grouped[sTick].second, curTick - sTick);
+                    auto start = activePitches.find(pitch);
+                    if (start == activePitches.end()) continue;
+                    uint32_t tick = start->second;
+                    activePitches.erase(start);
+                    int lane = pitch - basePitch;
+                    if (foldAnyPitch && pitch >= 36 && pitch <= 108) lane = pitch % 5;
+                    if (guitar && enhanced && lane == -1) lane = 5;
+                    else if (lane < 0 || lane >= 5) {
+                        if (guitar) {
+                            uint32_t stop = std::max(tick + 1, curTick);
+                            if (lane == 5) forceHopo.ends[tick] = stop;
+                            if (lane == 6) forceStrum.ends[tick] = stop;
+                            if (pitch == 104) taps.ends[tick] = stop;
+                            if (pitch == 116) stars.ends[tick] = stop;
                         }
+                        continue;
                     }
+                    auto& note = grouped[tick];
+                    note.first |= 1 << lane;
+                    note.second = std::max(note.second, curTick - tick);
                 } else if (ev == 0xA0 || ev == 0xB0 || ev == 0xE0) p += 2;
                 else if (ev == 0xC0 || ev == 0xD0) p += 1;
                 else p += 1;
             }
 
-            if (grouped.size() >= 12 || (attempt >= 3 && grouped.size() >= 4)) {
+            if ((guitar && !grouped.empty()) || grouped.size() >= 12 || (attempt >= 3 && grouped.size() >= 4)) {
                 if (usedTrack) *usedTrack = tracks[gIdx].name;
-                bool wasFallback = (d != clampedDiff) || foldAnyPitch;
+                bool wasFallback = (d > clampedDiff) || foldAnyPitch;
                 out.bpm = tempos[0].bpm;
+                out.tempos.clear();
+                for (auto& t : tempos) out.tempos.push_back({t.time, double(t.tick) / division, t.bpm});
                 out.notes.clear();
                 uint32_t prevTick = 0;
                 int prevMask = 0;
@@ -807,15 +873,17 @@ inline bool loadMidi(const std::string& path, int diffIdx, Chart& out, std::stri
                     n.mask = kv.second.first;
                     double susSec = tickToSec(kv.first + kv.second.second) - n.time;
                     n.sustain = (susSec > 0.12) ? susSec : 0.0;
-                    bool single = (n.mask & (n.mask - 1)) == 0;
-                    bool prevSingle = (prevMask & (prevMask - 1)) == 0;
-                    n.isHopo = single && prevSingle && n.mask != prevMask && (kv.first - prevTick <= (uint32_t)(division / 2));
+                    if (open.active(kv.first)) n.mask = 32;
+                    n.isTap = taps.active(kv.first);
+                    n.isHopo = !n.isTap && !forceStrum.active(kv.first) &&
+                        (forceHopo.active(kv.first) || naturalHopo(n.mask, prevMask, kv.first - prevTick, limit));
+                    stars.markStar(n, kv.first);
                     out.notes.push_back(n);
                     prevTick = kv.first;
                     prevMask = n.mask;
                 }
                 applyDifficultyFilter(out, clampedDiff, wasFallback);
-                assignStarPowerPhrases(out);
+                if (stars.ends.empty()) assignStarPowerPhrases(out);
                 return !out.notes.empty();
             }
         }
@@ -828,6 +896,7 @@ inline bool loadMidi(const std::string& path, int diffIdx, Chart& out, std::stri
 // so selecting a difficulty in the Song Browser ALWAYS launches and plays!
 inline void generateProceduralFallbackChart(double durationSec, int diffIdx, const std::string& seedStr, Chart& out) {
     out.bpm = 140.0;
+    out.tempos.clear();
     out.notes.clear();
     out.sections.clear();
 

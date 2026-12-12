@@ -461,8 +461,6 @@ static inline float fastCos(float rad) {
     return g_fastSinLut[idx];
 }
 
-// 1. 64x64 LUT for Star Power Gem Wings (0=outside, 1=fillCol, 2=cyanOutline)
-static uint8_t g_spWingLut[64][64];
 // 2. 128x128 LUT for 3D 10-Facet 5-Pointed Gold Star Emblem (radius=55, center=64,64)
 //    0=outside, 1=outerAura, 2=darkOuterContour, 3=beveledGoldRim, 4=facetedStarBody, 5=innerMedallionRing
 static uint8_t g_goldStarLut[128][128];
@@ -474,26 +472,6 @@ static void initStarLookups() {
     g_starLutsInitialized = true;
     for (int i = 0; i < 256; i++) {
         g_fastSinLut[i] = std::sin((float)i * (6.283185307f / 256.0f));
-    }
-
-    // Precompute 64x64 Star Power Gem Wing LUT
-    for (int iy = 0; iy < 64; iy++) {
-        float ny = ((iy + 0.5f) - 32.0f) / 30.0f;
-        for (int ix = 0; ix < 64; ix++) {
-            float nx = ((ix + 0.5f) - 32.0f) / 30.0f;
-            float r = std::sqrt(nx * nx + ny * ny);
-            if (r > 1.05f) {
-                g_spWingLut[iy][ix] = 0;
-                continue;
-            }
-            float ang = std::atan2(ny, nx);
-            float wave = 0.72f + 0.28f * std::cos(ang * 6.0f);
-            if (r <= wave) {
-                g_spWingLut[iy][ix] = (r >= wave - 0.14f) ? 2 : 1;
-            } else {
-                g_spWingLut[iy][ix] = 0;
-            }
-        }
     }
 
     // Precompute 128x128 3D 10-Facet 5-Pointed Gold Star Emblem LUT
@@ -571,38 +549,6 @@ static void initStarLookups() {
             } else {
                 g_goldStarLut[iy][ix] = 0;
             }
-        }
-    }
-}
-
-// Fast LUT-driven Star Power Gem Wings (Zero trig/sqrt at runtime)
-static void drawStarPowerWingsAA(uint32_t* fb, float cx, float cy, float rx, float ry, uint32_t fillCol, uint32_t cyanOutline) {
-    float wingRx = rx * 1.42f;
-    float wingRy = ry * 1.35f;
-    if (wingRx < 2.0f || wingRy < 2.0f) return;
-
-    int x0 = std::max(0, (int)(cx - wingRx));
-    int x1 = std::min(W - 1, (int)(cx + wingRx));
-    int y0 = std::max(0, (int)(cy - wingRy));
-    int y1 = std::min(H - 1, (int)(cy + wingRy));
-
-    int stepX_fp = (int)((30.0f * 65536.0f) / wingRx);
-    int stepY_fp = (int)((30.0f * 65536.0f) / wingRy);
-    int startX_fp = (int)(((x0 - cx) / wingRx * 30.0f + 32.0f) * 65536.0f);
-    int curY_fp   = (int)(((y0 - cy) / wingRy * 30.0f + 32.0f) * 65536.0f);
-
-    for (int py = y0; py <= y1; py++, curY_fp += stepY_fp) {
-        int iy = curY_fp >> 16;
-        if ((unsigned)iy >= 64u) continue;
-        const uint8_t* lutRow = g_spWingLut[iy];
-        uint32_t* row = fb + (size_t)py * W;
-        int curX_fp = startX_fp;
-        for (int px = x0; px <= x1; px++, curX_fp += stepX_fp) {
-            int ix = curX_fp >> 16;
-            if ((unsigned)ix >= 64u) continue;
-            uint8_t v = lutRow[ix];
-            if (v == 1) row[px] = fillCol;
-            else if (v == 2) row[px] = cyanOutline;
         }
     }
 }
@@ -1120,7 +1066,9 @@ static void drawOfficialCloneHeroLogo(uint32_t* fb, int centerX, int topY) {
     }
 }
 
-static const int HIT_Y = 935, HORIZON_Y = 395, TOP_W = 330, BOT_W = 840;
+#include "highway.h"
+static constexpr int HIT_Y = highway::hit, HORIZON_Y = highway::farY;
+static constexpr int TOP_W = highway::top, BOT_W = highway::bottom;
 static const int HUD_X = 1180, HUD_Y = 392, HUD_W = 308, HUD_H = 86;
 static const int ODO_W = 282, ODO_H = 48, ODO_X = HUD_X + 18, ODO_Y = HUD_Y + HUD_H - 2;
 
@@ -2337,7 +2285,6 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
     } else {
         gradRectV(g_stageCacheFb[0], 0, 0, W, HORIZON_Y, g_themeBgPrimary, g_themeBgSecondary);
         gradRectV(g_stageCacheFb[0], 0, HORIZON_Y, W, H - HORIZON_Y, g_themeBgSecondary, C(2, 4, 10));
-        hlineAlpha(g_stageCacheFb[0], 0, W, HORIZON_Y, 2, g_themeTrimPrimary, 85);
     }
 
     for (int variant = 1; variant < 3; variant++) {
@@ -2354,7 +2301,10 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
         bool spActive = (variant == 1);
         bool overstrumFlash = (variant == 2);
 
+        uint32_t stageRow[W];
         for (int y = HORIZON_Y; y < H; y++) {
+            int opacity = highway::alpha(y, 80);
+            if (opacity < 256) memcpy(stageRow, fb + y * W, sizeof(stageRow));
             double p = (double)(y - HORIZON_Y) / (double)(HIT_Y - HORIZON_Y);
             double pClamped = std::clamp(p, 0.0, 1.35);
             float vTex = std::clamp((float)(y - HORIZON_Y) / (float)(H - 1 - HORIZON_Y), 0.0f, 1.0f);
@@ -2457,7 +2407,6 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
             }
 
             // Render Fretboard Deck (unless theme == 5 "Transparent", which keeps background/video visible!)
-            float laneW = (float)curW / 5.0f;
             float invCurW = 1.0f / (float)std::max(1, curW);
             int horizonFade256 = (p < 0.10) ? (int)((p / 0.10) * 256.0) : 256;
 
@@ -2506,7 +2455,7 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
 
             // Anti-Aliased 3D Lane Divider Grooves with Subtle Specular Ridge (4 dividers between the 5 lanes)
             for (int div = 1; div < 5; div++) {
-                float fx = (float)curX0 + div * laneW;
+                float fx = W * .5f + (div - 2.5f) * highway::width(p) / 5;
                 int ix = (int)fx;
                 uint32_t divHi = spActive ? C(125, 211, 252) : C(148, 163, 184);
                 blendPx(fb, ix - 1, y, C(4, 6, 12), (int)(115 * pClamped));
@@ -2517,7 +2466,7 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
             // High-Resolution Sub-Pixel Anti-Aliased 3D Wound-Steel Guitar Strings
             float strHalfW = 0.90f + 1.45f * (float)pClamped;
             for (int l = 0; l < 5; l++) {
-                float sxCenter = (float)curX0 + (l + 0.5f) * laneW;
+                float sxCenter = W * .5f + highway::offset(l, p);
                 int sx0 = (int)std::floor(sxCenter - strHalfW - 2.0f);
                 int sx1 = (int)std::ceil(sxCenter + strHalfW + 2.0f);
                 for (int px = sx0; px <= sx1; px++) {
@@ -2537,6 +2486,8 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
                     }
                 }
             }
+            if (opacity < 256)
+                for (int x = 0; x < W; ++x) row[x] = lerpCol(stageRow[x], row[x], opacity);
         }
 
         // 3. Modern 3D Beveled Titanium & Neon Strikeline Nut Bar at HIT_Y
@@ -3070,11 +3021,12 @@ static void drawSustainActiveFlare(uint32_t* fb, float cx, float cy, double now,
     }
 }
 
-// GH5 (-QUwaFCzcCA) Hit Flame: Slightly larger height & width, lasts slightly longer (0.38s), shoots upward and disappears!
+// A short burst leaves the next gem visible on rapid repeated notes.
+static constexpr double flameDuration = .21;
 static void drawReceptorHitFlame(uint32_t* fb, float cx, float cy, double ageSec, bool spActive,
                                  uint32_t laneCol = C(245, 158, 11), uint32_t laneBright = C(254, 240, 138),
                                  double now = 0.0, int laneIdx = 0) {
-    const double maxDur = 0.38;
+    const double maxDur = flameDuration;
     if (ageSec < 0.0 || ageSec > maxDur) return;
     float progress = (float)(ageSec / maxDur); // 0.0 -> 1.0
     float life = 1.0f - progress;
@@ -3082,9 +3034,8 @@ static void drawReceptorHitFlame(uint32_t* fb, float cx, float cy, double ageSec
     // Continuous turbulence phase so rapid note streams never look static
     float contT = (float)((now > 0.0 ? now : ageSec) * 40.0 + laneIdx * 2.37);
 
-    // Enlarged flame plume height (~198px peak) + smooth upward-shooting liftoff trajectory!
-    float shootLift = progress * progress * 82.0f;
-    float plumeSpan = (198.0f * (0.45f + 0.55f * fastSin(progress * 2.25f))) * (0.68f + 0.32f * life);
+    float shootLift = progress * progress * 48.0f;
+    float plumeSpan = (112.0f * (0.45f + 0.55f * fastSin(progress * 2.25f))) * (0.68f + 0.32f * life);
 
     // 1. Initial Hit Flash & Electric Cyan Star Sparks right inside the receptor (first 0.16s)
     if (ageSec < 0.16) {
@@ -3189,218 +3140,9 @@ static void drawReceptorHitFlame(uint32_t* fb, float cx, float cy, double ageSec
     }
 }
 
-// Authentic GH5 (-QUwaFCzcCA) 3D Note Gem Procedural Generator:
-static void drawCloneHeroGemProcedural(uint32_t* fb, float cx, float cy, float rx, float ry, uint32_t laneCol, bool isHopo, bool isStarPower, bool isMissed) {
-    uint32_t bodyCol = isMissed ? C(68, 72, 82) : laneCol;
-    uint32_t brightBody = lerpCol(bodyCol, C(255, 255, 255), 165);
-    uint32_t darkBody   = lerpCol(C(6, 8, 14), bodyCol, 95);
+#include "road_gems.h"
 
-    // 1. Subtle Fretboard Floor Underglow & HOPO / Star Power Corona (Matches GH5 -QUwaFCzcCA)
-    if (!isMissed) {
-        if (isStarPower) {
-            fillEllipseAA(fb, cx, cy + ry * 0.10f, rx * 1.38f, ry * 1.32f, C(14, 165, 233), 85);
-            drawStarPowerWingsAA(fb, cx, cy + ry * 0.04f, rx * 1.12f, ry * 1.12f, bodyCol, C(165, 243, 252));
-        } else if (isHopo) {
-            fillEllipseAA(fb, cx, cy - ry * 0.08f, rx * 1.24f, ry * 1.22f, C(255, 255, 255), 95);
-            fillEllipseAA(fb, cx, cy,             rx * 1.14f, ry * 1.12f, brightBody, 115);
-        }
-    }
-
-    float maxRx = rx * 1.10f;
-    float maxRy = ry * 1.22f;
-    int x0 = std::max(0, (int)std::floor(cx - maxRx - 1.0f));
-    int x1 = std::min(W - 1, (int)std::ceil(cx + maxRx + 1.0f));
-    int y0 = std::max(0, (int)std::floor(cy - maxRy - 1.0f));
-    int y1 = std::min(H - 1, (int)std::ceil(cy + maxRy + 3.0f));
-
-    float invRx = 1.0f / std::max(1.0f, rx);
-    float invRy = 1.0f / std::max(1.0f, ry);
-
-    for (int py = y0; py <= y1; py++) {
-        uint32_t* row = fb + (size_t)py * W;
-        float ny = ((float)py + 0.5f - cy) * invRy;
-
-        float capNy  = (ny + 0.24f) / 0.58f;
-        float domeNy = (ny + 0.10f) / 0.86f;
-        float baseNy = (ny - 0.14f) / 0.92f;
-
-        for (int px = x0; px <= x1; px++) {
-            float nx = ((float)px + 0.5f - cx) * invRx;
-            float capR  = (float)std::sqrt((nx * 1.05f) * (nx * 1.05f) + capNy * capNy);
-            float domeR = (float)std::sqrt(nx * nx + domeNy * domeNy);
-            float baseR = (float)std::sqrt(nx * nx + baseNy * baseNy);
-
-            if (domeR > 1.0f && baseR > 1.06f) continue;
-
-            uint32_t outCol;
-            int alpha = 255;
-
-            float capInner = isHopo ? 0.64f : 0.50f;
-            float blackCollarOuter = isHopo ? 0.74f : 0.62f;
-
-            if (capR <= capInner) {
-                float normCap = capR / capInner;
-                float z = (float)std::sqrt(std::max(0.0f, 1.0f - normCap * normCap));
-                if (isMissed) {
-                    outCol = lerpCol(C(95, 100, 112), C(160, 168, 180), (int)(z * 255.0f));
-                } else if (isStarPower) {
-                    uint32_t spCrown = lerpCol(C(186, 248, 255), C(255, 255, 255), (int)(std::clamp(z * 1.25f, 0.0f, 1.0f) * 255.0f));
-                    outCol = spCrown;
-                } else if (isHopo) {
-                    outCol = lerpCol(C(240, 250, 255), C(255, 255, 255), (int)(std::clamp(z * 1.3f, 0.0f, 1.0f) * 255.0f));
-                } else {
-                    uint32_t topWhite = lerpCol(C(220, 228, 242), C(255, 255, 255), (int)(z * 255.0f));
-                    if (normCap > 0.80f) {
-                        topWhite = lerpCol(topWhite, brightBody, (int)((normCap - 0.80f) / 0.20f * 135.0f));
-                    }
-                    outCol = topWhite;
-                }
-            } else if (capR <= blackCollarOuter && domeR <= 0.90f) {
-                if (isHopo && !isMissed) {
-                    float glowT = 1.0f - (capR - capInner) / (blackCollarOuter - capInner);
-                    outCol = lerpCol(C(20, 28, 42), isStarPower ? C(125, 211, 252) : C(255, 255, 255), (int)(glowT * 220.0f));
-                } else {
-                    outCol = C(8, 10, 16);
-                }
-            } else if (domeR <= 0.92f) {
-                float absX = std::fabs(nx);
-                float flankLobe = std::sin(std::clamp((absX - 0.08f) / 0.72f, 0.0f, 1.0f) * 3.14159265f);
-                float centerDarkBand = std::max(0.0f, 1.0f - absX / 0.16f);
-
-                outCol = lerpCol(darkBody, bodyCol, (int)((0.38f + 0.62f * flankLobe) * 255.0f));
-                if (!isMissed) {
-                    outCol = lerpCol(outCol, brightBody, (int)(flankLobe * flankLobe * 225.0f));
-                    float specCrescent = std::max(0.0f, 1.0f - std::fabs(domeR - 0.76f) / 0.12f) * flankLobe;
-                    outCol = lerpCol(outCol, C(255, 255, 255), (int)(specCrescent * 145.0f));
-                    if (isHopo || isStarPower) {
-                        float upperGlow = std::clamp((-domeNy + 0.48f) * 0.90f, 0.0f, 1.0f);
-                        outCol = lerpCol(outCol, C(255, 255, 255), (int)(upperGlow * 175.0f));
-                    }
-                }
-                if (centerDarkBand > 0.0f && ny > -0.15f) {
-                    outCol = lerpCol(outCol, C(10, 12, 20), (int)(centerDarkBand * 155.0f));
-                }
-                if (domeR > 0.85f) {
-                    float seamT = (domeR - 0.85f) / 0.07f;
-                    outCol = lerpCol(outCol, C(12, 16, 24), (int)(seamT * 215.0f));
-                }
-            } else if (baseR <= 1.03f) {
-                float baseShade = std::clamp(0.82f - std::fabs(nx) * 0.22f, 0.0f, 1.0f);
-                outCol = isMissed
-                    ? C(95, 100, 110)
-                    : lerpCol(isStarPower ? C(125, 211, 252) : C(196, 208, 226), C(255, 255, 255), (int)(baseShade * 255.0f));
-                if (baseR > 0.95f) {
-                    float aa = std::clamp((1.03f - baseR) / 0.08f, 0.0f, 1.0f);
-                    alpha = (int)(aa * 255.0f);
-                }
-            } else {
-                float sh = std::clamp((1.06f - baseR) / 0.03f, 0.0f, 1.0f);
-                outCol = C(4, 6, 12);
-                alpha = (int)(sh * 165.0f);
-            }
-
-            if (alpha >= 254) row[px] = outCol;
-            else if (alpha > 0) row[px] = lerpCol(row[px], outCol, alpha);
-        }
-    }
-}
-
-// Pre-Baked Premultiplied 3D Note Gem Sprite Cache (7 Palettes x 2 HOPO x 2 StarPower = 28 Sprites, 128x88 each)
-// Eliminates all per-pixel sqrt/sin calls across 35+ highway notes for locked 60fps gameplay!
-static constexpr int GEM_SPR_W = 128;
-static constexpr int GEM_SPR_H = 88;
-static constexpr int GEM_ANCHOR_X = 64;
-static constexpr int GEM_ANCHOR_Y = 44;
-static constexpr float GEM_REF_RX = 40.0f;
-static constexpr float GEM_REF_RY = 20.6f;
-static uint32_t g_gemSpriteCache[7][2][2][GEM_SPR_W * GEM_SPR_H];
-static bool     g_gemSpriteBaked[7][2][2] = {};
-
-static int getGemPaletteIndex(uint32_t laneCol, bool isMissed) {
-    if (isMissed) return 6;
-    int l = getLaneIndexFromColor(laneCol);
-    if (l >= 0) return l;
-    return 5; // Star Power Cyan
-}
-
-static void drawCloneHeroGem(uint32_t* fb, float cx, float cy, float rx, float ry, uint32_t laneCol, bool isHopo, bool isStarPower, bool isMissed) {
-    int palIdx  = getGemPaletteIndex(laneCol, isMissed);
-    int hopoIdx = isHopo ? 1 : 0;
-    int spIdx   = (isStarPower && !isMissed) ? 1 : 0;
-
-    if (!g_gemSpriteBaked[palIdx][hopoIdx][spIdx]) {
-        for (int sy = 0; sy < GEM_SPR_H; sy++) {
-            uint32_t* row = g_lyricStripPacked + (size_t)sy * W;
-            for (int sx = 0; sx < GEM_SPR_W; sx++) {
-                row[sx]       = C(0, 0, 0);
-                row[256 + sx] = C(255, 255, 255);
-            }
-        }
-        drawCloneHeroGemProcedural(g_lyricStripPacked, (float)GEM_ANCHOR_X, (float)GEM_ANCHOR_Y,
-                                   GEM_REF_RX, GEM_REF_RY, laneCol, isHopo, isStarPower, isMissed);
-        drawCloneHeroGemProcedural(g_lyricStripPacked, (float)(256 + GEM_ANCHOR_X), (float)GEM_ANCHOR_Y,
-                                   GEM_REF_RX, GEM_REF_RY, laneCol, isHopo, isStarPower, isMissed);
-
-        uint32_t* dstSpr = g_gemSpriteCache[palIdx][hopoIdx][spIdx];
-        for (int sy = 0; sy < GEM_SPR_H; sy++) {
-            const uint32_t* row = g_lyricStripPacked + (size_t)sy * W;
-            for (int sx = 0; sx < GEM_SPR_W; sx++) {
-                uint32_t pB = row[sx];
-                uint32_t pW = row[256 + sx];
-                int invA = ((int)((pW >> 16) & 0xFF) - (int)((pB >> 16) & 0xFF) +
-                            (int)((pW >> 8)  & 0xFF) - (int)((pB >> 8)  & 0xFF) +
-                            (int)(pW & 0xFF)         - (int)(pB & 0xFF)) / 3;
-                invA = std::clamp(invA, 0, 255);
-                dstSpr[sy * GEM_SPR_W + sx] = ((uint32_t)invA << 24) | (pB & 0x00FFFFFFu);
-            }
-        }
-        g_gemSpriteBaked[palIdx][hopoIdx][spIdx] = true;
-        g_cachedLyricActiveIdx = -999;
-    }
-
-    const uint32_t* spr = g_gemSpriteCache[palIdx][hopoIdx][spIdx];
-    float scaleX = std::max(0.15f, rx / GEM_REF_RX);
-    float scaleY = std::max(0.15f, ry / GEM_REF_RY);
-    int stepU = (int)((GEM_REF_RX / std::max(2.0f, rx)) * 65536.0f);
-    int stepV = (int)((GEM_REF_RY / std::max(2.0f, ry)) * 65536.0f);
-
-    float halfSpanX = (GEM_ANCHOR_X - 1.0f) * scaleX;
-    float halfSpanY = (GEM_ANCHOR_Y - 1.0f) * scaleY;
-    int x0 = std::max(0, (int)std::floor(cx - halfSpanX));
-    int x1 = std::min(W - 1, (int)std::ceil(cx + halfSpanX));
-    int y0 = std::max(0, (int)std::floor(cy - halfSpanY));
-    int y1 = std::min(H - 1, (int)std::ceil(cy + halfSpanY));
-
-    int uStartFixed = (GEM_ANCHOR_X << 16) + (int)(((float)x0 + 0.5f - cx) * (float)stepU);
-    int vFixed      = (GEM_ANCHOR_Y << 16) + (int)(((float)y0 + 0.5f - cy) * (float)stepV);
-
-    for (int py = y0; py <= y1; py++, vFixed += stepV) {
-        int sy = vFixed >> 16;
-        if ((unsigned)sy >= (unsigned)GEM_SPR_H) continue;
-        const uint32_t* srcRow = spr + (size_t)sy * GEM_SPR_W;
-        uint32_t* dstRow = fb + (size_t)py * W;
-
-        int uFixed = uStartFixed;
-        for (int px = x0; px <= x1; px++, uFixed += stepU) {
-            int sx = uFixed >> 16;
-            if ((unsigned)sx >= (unsigned)GEM_SPR_W) continue;
-            uint32_t sp = srcRow[sx];
-            uint32_t invA = sp >> 24;
-            if (invA == 255) continue;
-            if (invA == 0) {
-                dstRow[px] = 0xFF000000u | sp;
-            } else {
-                uint32_t d = dstRow[px];
-                uint32_t rb = (((d & 0x00FF00FFu) * invA) >> 8) & 0x00FF00FFu;
-                uint32_t g  = (((d & 0x0000FF00u) * invA) >> 8) & 0x0000FF00u;
-                dstRow[px] = (0xFF000000u | sp) + (rb | g);
-            }
-        }
-    }
-}
-
-// High-Resolution 3D Cylindrical Neon Open Note Bar Renderer (Spans all 5 lanes with Chrome End-Caps & Plasma Core)
-static void drawOpenNoteBar3D(uint32_t* fb, int curX0, int curW, int curY, double np, bool isStarPower, bool isMissed) {
+static void drawOpenNoteBar3D(uint32_t* fb, int curX0, int curW, int curY, double np, bool isStarPower, bool isMissed, bool hopo, bool tap) {
     int bh = std::max(10, (int)(22.0 * np));
     int halfH = bh / 2;
     int x0 = std::max(0, curX0 + 4);
@@ -3436,7 +3178,9 @@ static void drawOpenNoteBar3D(uint32_t* fb, int curX0, int curW, int curY, doubl
         uint32_t* row = fb + (size_t)py * W;
         for (int px = x0; px <= x1; px++) {
             bool isEndCap = (px - x0 < capW) || (x1 - px < capW);
-            row[px] = isEndCap ? chromeCol : tubeCol;
+            bool marker = (hopo || tap) && std::abs(px - W / 2) < capW * 2;
+            if (marker && tap && std::abs(px - W / 2) < capW) marker = false;
+            row[px] = isEndCap ? chromeCol : marker && !isMissed ? C(255,255,255) : tubeCol;
         }
     }
 }
@@ -3511,7 +3255,7 @@ static int64_t g_playSeqCounter = 1;
 
 static void loadSongPlayStats() {
     g_songStatsMap.clear();
-    FILE* f = fopen("/data/GH/riff_stats.ini", "rb");
+    FILE* f = fopen("/data/GH/riff2_stats.ini", "rb");
     if (!f) return;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
@@ -3546,7 +3290,7 @@ static void loadSongPlayStats() {
 
 static void saveSongPlayStats() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff_stats.ini", "wb");
+    FILE* f = fopen("/data/GH/riff2_stats.ini", "wb");
     if (!f) return;
     for (const auto& kv : g_songStatsMap) {
         if (kv.second.playCount > 0 || kv.second.lastPlayedSeq > 0 || kv.second.bestScore > 0) {
@@ -4065,9 +3809,10 @@ static void drawSongTileAlbumCover(uint32_t* fb, int dstX, int dstY, const SongE
 }
 
 static bool loadAnySongChartInDir(const SongEntry& se, int diffIdx, Chart& out, std::string* usedTrack = nullptr) {
+    const std::string ini = se.iniPath();
     bool ok = false;
-    if (loadChart(se.chartPath(), diffIdx, out) && !out.notes.empty()) ok = true;
-    else if (loadMidi(se.midPath(), diffIdx, out, usedTrack) && !out.notes.empty()) ok = true;
+    if (loadChart(se.chartPath(), diffIdx, out, ini) && !out.notes.empty()) ok = true;
+    else if (loadMidi(se.midPath(), diffIdx, out, usedTrack, ini) && !out.notes.empty()) ok = true;
     else {
         std::string base = se.dir;
         if (!base.empty() && base.back() != '/') base += "/";
@@ -4080,12 +3825,12 @@ static bool loadAnySongChartInDir(const SongEntry& se, int diffIdx, Chart& out, 
                 std::string low = fn;
                 for (char& c : low) c = (char)std::tolower((unsigned char)c);
                 if (low.size() >= 6 && low.substr(low.size() - 6) == ".chart") {
-                    if (loadChart(base + fn, diffIdx, out) && !out.notes.empty()) {
+                    if (loadChart(base + fn, diffIdx, out, ini) && !out.notes.empty()) {
                         ok = true;
                         break;
                     }
                 } else if (low.size() >= 4 && low.substr(low.size() - 4) == ".mid") {
-                    if (loadMidi(base + fn, diffIdx, out, usedTrack) && !out.notes.empty()) {
+                    if (loadMidi(base + fn, diffIdx, out, usedTrack, ini) && !out.notes.empty()) {
                         ok = true;
                         break;
                     }
@@ -4124,6 +3869,7 @@ static void populateSongChapters(SongEntry& se, const std::map<std::string, std:
 
     if (se.delaySec != 0.0) {
         for (auto& n : tmp.notes) n.time += se.delaySec;
+        for (auto& t : tmp.tempos) t.time += se.delaySec;
         for (auto& s : tmp.sections) s.time += se.delaySec;
     }
 
@@ -4549,7 +4295,7 @@ static void drawPSButtonIcon(uint32_t* fb, float cx, float cy, float r, char typ
     }
 }
 
-struct Ev { double t; int held; int justPressed; bool isTap; };
+struct Ev { double t; int held; bool stroke; };
 
 static const int MAX_AUDIO_STEMS = 8;
 static pthread_mutex_t g_vorbisMutex = PTHREAD_MUTEX_INITIALIZER;
@@ -4777,6 +4523,7 @@ static std::atomic<int> g_held{0}, g_calibMs{0};
 static std::atomic<int> g_uiPressed{0};
 static std::atomic<int> g_stickYDelta{0};
 static std::atomic<int> g_stickXDelta{0};
+static int g_timingProfile = 1, g_scrollPercent = 100;
 static std::atomic<bool> g_tapMode{false};
 static std::atomic<bool> g_botAutoplay{false};
 static std::atomic<bool> g_appQuitRequested{false};
@@ -4788,10 +4535,11 @@ static riff::Input g_input;
 
 static void saveUserSettings() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff_settings.ini", "wb");
+    FILE* f = fopen("/data/GH/riff2_settings.ini", "wb");
     if (!f) return;
     fprintf(f, "highway_theme=%d\n", fretboardTheme);
     fprintf(f, "random_highway=%d\n", g_randomHighwayEachSong ? 1 : 0);
+    fprintf(f, "timing_profile=%d\nscroll_percent=%d\n", g_timingProfile, g_scrollPercent);
     fprintf(f, "tap_mode=%d\n", g_tapMode.load() ? 1 : 0);
     fprintf(f, "calib_ms=%d\n", g_calibMs.load());
     fprintf(f, "ctrl_preset=%d\n", controllerPreset);
@@ -4817,7 +4565,8 @@ static void saveUserSettings() {
 }
 
 static void loadUserSettings() {
-    FILE* f = fopen("/data/GH/riff_settings.ini", "rb");
+    FILE* f = fopen("/data/GH/riff2_settings.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff_settings.ini", "rb"); // import R1, never write to it
     if (!f) {
         recomputeThemeColorsFromHsv();
         return;
@@ -4832,6 +4581,8 @@ static void loadUserSettings() {
         int val = atoi(vStr.c_str());
         if (k == "highway_theme") fretboardTheme = std::clamp(val, 0, NUM_HIGHWAYS - 1);
         else if (k == "random_highway") g_randomHighwayEachSong = (val != 0);
+        else if (k == "timing_profile") g_timingProfile = std::clamp(val, 0, 2);
+        else if (k == "scroll_percent") g_scrollPercent = std::clamp(val, 75, 150);
         else if (k == "tap_mode") g_tapMode.store(val != 0);
         else if (k == "calib_ms") g_calibMs.store(std::clamp(val, -250, 250));
         else if (k == "ctrl_preset") controllerPreset = std::clamp(val, 0, NUM_CTRL_PRESETS - 1);
@@ -4868,8 +4619,17 @@ static std::atomic<bool> g_catalogDirty{false};
 // 55ms baseline HDMI & AudioOut DMA hardware latency compensation for TV display sync
 static const double HW_AUDIO_LATENCY_SEC = 0.055;
 
+// The audio thread advances in 512-frame blocks. Interpolate within the
+// current block for both input and video, centred on the old calibration.
+// Clamping bounds drift during stalls and across pause or seek transitions.
+static std::atomic<int64_t> g_clockOffsetUs{0};
 static double songTime() {
-    return (double)(g_submitted.load() - 2 * GRAIN) / RATE - HW_AUDIO_LATENCY_SEC - (double)g_calibMs.load() / 1000.0;
+    double frame = double(g_submitted.load());
+    if (g_appState.load() == STATE_PLAYING) {
+        const int64_t us = (int64_t)sceKernelGetProcessTime() + g_clockOffsetUs.load();
+        frame = std::clamp(us * (RATE / 1e6), frame - GRAIN * .5, frame + GRAIN * .5);
+    }
+    return (frame - 2 * GRAIN) / RATE - HW_AUDIO_LATENCY_SEC - (double)g_calibMs.load() / 1000.0;
 }
 
 static void requestSeekSec(double targetSec) {
@@ -5060,6 +4820,10 @@ static void* audioThread(void*) {
         }
 
         sceAudioOutOutput(g_audio, outPtr);
+        if (state == STATE_PLAYING) {
+            g_clockOffsetUs.store((g_submitted.load() + GRAIN / 2) * 1000000LL / RATE -
+                                  (int64_t)sceKernelGetProcessTime());
+        }
         g_audioTicks.fetch_add(GRAIN);
 
     }
@@ -5076,15 +4840,15 @@ static void* instrumentThread(void*) {
         uint32_t map[5];
         for (int i = 0; i < 5; ++i) map[i] = g_laneMasks[i].load();
         const auto e = edges.update(s, map, guitar);
-        g_held.store(e.held);
+        const int previous = g_held.exchange(e.held);
         if (e.pressed) g_uiPressed.fetch_or(int(e.pressed));
         const uint64_t clock = sceKernelGetProcessTime();
         const bool playing = g_appState.load() == STATE_PLAYING;
         // The event queue has one producer. Never overwrite an unread strum.
-        if (playing && (e.strummed || (g_tapMode.load() && e.newFrets))) {
+        if (playing && (e.strummed || previous != e.held)) {
             const uint32_t h = g_head.load();
             if (h - g_tail.load() < 256) {
-                g_ring[h % 256] = {songTime(), e.held, e.newFrets, !e.strummed};
+                g_ring[h % 256] = {songTime(), e.held, e.strummed};
                 g_head.store(h + 1);
             }
         }
@@ -5199,6 +4963,7 @@ static bool startSongSession(const SongEntry& se, int diffIdx, double customStar
 
     if (se.delaySec != 0.0) {
         for (auto& n : loaded.notes) n.time += se.delaySec;
+        for (auto& t : loaded.tempos) t.time += se.delaySec;
         for (auto& s : loaded.sections) s.time += se.delaySec;
         for (auto& l : loaded.lyrics) {
             l.time += se.delaySec;
@@ -5228,7 +4993,7 @@ static bool startSongSession(const SongEntry& se, int diffIdx, double customStar
     pthread_mutex_unlock(&g_vorbisMutex);
 
     chart = loaded;
-    game.reset(&chart, diffIdx);
+    game.reset(&chart, diffIdx, g_timingProfile);
 
     // Stage background image fallback: ONLY use dedicated widescreen stage backgrounds,
     // NEVER stretch square album.png/album.jpg/cover.png/cover.jpg as the stage background!
@@ -5384,7 +5149,6 @@ int main() {
         "5 FRETS (ALL 5 LANES)  •  FAST HIGHWAY",
         "5 FRETS (FULL CHART & CHORDS)  •  PRO CLONE HERO SPEED"
     };
-    const double diffHighwayDur[4] = {1.50, 1.32, 1.16, 1.04};
     const uint32_t diffCols[4] = {C(34, 197, 94), C(250, 204, 21), C(249, 115, 22), C(239, 68, 68)};
 
     const uint32_t col[6]    = {C(22, 196, 46), C(228, 30, 42), C(245, 208, 12), C(30, 118, 242), C(238, 116, 14), C(179, 0, 255)};
@@ -5557,7 +5321,7 @@ int main() {
                 ensureMenuBackdropVideoOpen(false);
             }
 
-            const int subMenuCounts[6] = { 6, 6, 4, 5, 11, 0 };
+            const int subMenuCounts[6] = { 6, 6, 4, 6, 11, 0 };
             int curSubMenuRows = subMenuCounts[g_settingsSubMenu];
             int totalBgDropdownItems = getBackgroundDropdownCount();
 
@@ -5917,8 +5681,10 @@ int main() {
                         }
                     } else if (settingsCursor == 3) { // 4. Note Speed / Hyperspeed
                         if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            scanBannerTimer = 120;
-                            snprintf(scanBannerText, sizeof(scanBannerText), "NOTE SPEED CALIBRATED: STANDARD (1.0X)");
+                            int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
+                            g_scrollPercent = (pressed & ORBIS_PAD_BUTTON_CROSS) ? 100 :
+                                std::clamp(g_scrollPercent + dir * 5, 75, 150);
+                            saveUserSettings();
                         }
                     }
                 }
@@ -5960,6 +5726,12 @@ int main() {
                             scanBannerTimer = 180;
                             snprintf(scanBannerText, sizeof(scanBannerText), "RESCANNED /DATA/GH: %d SONGS & %d USER MP4S!",
                                      (int)catalog.size(), (int)g_userBgMp4Paths.size());
+                        }
+                    } else if (settingsCursor == 5) {
+                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
+                            int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
+                            g_timingProfile = (g_timingProfile + 3 + dir) % 3;
+                            saveUserSettings();
                         }
                     }
                 }
@@ -6106,7 +5878,7 @@ int main() {
                 "[L1] THEMES",
                 "VIDEOS",
                 "HIGHWAYS",
-                "AUDIO",
+                "AUDIO / TIMING",
                 "CONTROLS",
                 "GUIDE [R1]"
             };
@@ -6294,17 +6066,20 @@ int main() {
                             drawTextHDRight(fb, 1334, textY, (fretboardTheme == 5) ? "< TRANSLUCENT GLASS (80%) >" : "< SOLID ASPHALT (100%) >",
                                             g_themeTrimPrimary, false, 560);
                         } else if (r == 3) {
-                            drawTextHDRight(fb, 1334, textY, "< STANDARD 1.0X >", C(224, 242, 254), false, 560);
+                            char value[48];
+                            snprintf(value, sizeof(value), "< %d%% >   [X] RESET", g_scrollPercent);
+                            drawTextHDRight(fb, 1334, textY, value, g_themeTrimSecondary, false, 560);
                         }
                     }
                     // TAB 3: AUDIO & CALIBRATION
-                    else if (g_settingsSubMenu == 3 && r < 5) {
-                        const char* audioLabels[5] = {
+                    else if (g_settingsSubMenu == 3 && r < 6) {
+                        const char* audioLabels[6] = {
                             "1. Audio Latency Calibration Offset",
                             "2. Stadium Crowd Cheering Audio (Finale)",
                             "3. Guitar Miss & Overstrum Flub Sound",
                             "4. Flub Audio Audition & Test",
-                            "5. Rescan Songs & User Videos in /data/GH"
+                            "5. Rescan Songs & User Videos in /data/GH",
+                            "6. Hit Timing"
                         };
                         drawTextHD(fb, labelX, textY, audioLabels[r], isSel ? C(255, 255, 255) : C(195, 208, 226), false, 640);
 
@@ -6321,6 +6096,9 @@ int main() {
                             drawTextHDRight(fb, 1334, textY, "[PRESS X TO AUDITION FLUB SFX]", C(250, 204, 21), false, 560);
                         } else if (r == 4) {
                             drawTextHDRight(fb, 1334, textY, "[PRESS X TO RESCAN STORAGE]", g_themeTrimPrimary, false, 560);
+                        } else if (r == 5) {
+                            const char* names[] = { "< TIGHT >", "< STANDARD >", "< RELAXED >" };
+                            drawTextHDRight(fb, 1334, textY, names[g_timingProfile], g_themeTrimSecondary, false, 560);
                         }
                     }
                     // TAB 4: GAMEPLAY & CONTROLS
@@ -9529,13 +9307,14 @@ int main() {
         // SCREEN 2 & 3: IN-GAME 1080P60 CLONE HERO STAGE & PAUSE MENU
         // ====================================================================
         double now = songTime();
-        double highwayDur = diffHighwayDur[selectedDiff];
+        double highwayDur = highway::travelTime(selectedDiff, g_scrollPercent);
         int held = g_held.load();
         float whammyAmt = g_whammyAmount.load();
 
         if (state == STATE_PLAYING) {
             if (pressed & ORBIS_PAD_BUTTON_OPTIONS) {
                 pauseCursor = 0;
+                g.clearInput();
                 g_appState.store(STATE_PAUSED);
                 state = STATE_PAUSED;
             } else {
@@ -9545,6 +9324,7 @@ int main() {
                         if (!chart.notes[i].hit && !chart.notes[i].missed && chart.notes[i].time > now) {
                             if (chart.notes[i].time - now > 2.5) {
                                 double targetSec = std::max(0.0, chart.notes[i].time - 1.8);
+                                g_tail.store(g_head.load());
                                 g.seekTo(targetSec);
                                 requestSeekSec(targetSec);
                                 cachedSectionIdx = 0;
@@ -9558,14 +9338,12 @@ int main() {
 
                 // Bot Autoplay: If enabled, automatically strum/tap notes when they cross the hit line!
                 if (g_botAutoplay.load()) {
-                    for (size_t ni = 0; ni < chart.notes.size(); ni++) {
-                        const Note& n = chart.notes[ni];
+                    for (size_t ni = g.first; ni < chart.notes.size(); ni++) {
+                        Note& n = chart.notes[ni];
                         if (n.hit || n.missed) continue;
                         double diff = n.time - now;
-                        if (diff > 0.040) break;
-                        if (std::abs(diff) <= 0.025) {
-                            g.strum(now, n.mask, n.mask, true);
-                        }
+                        if (diff > 0) break;
+                        g.registerHit(n, ni, now);
                     }
                     if (g.starPower >= 50.0f) {
                         g.activateStarPower(now);
@@ -9575,9 +9353,12 @@ int main() {
                 // are now exclusively managed in the Pause Menu and Settings screen per user specifications.
 
                 uint32_t t = g_tail.load();
-                while (t != g_head.load()) {
-                    Ev e = g_ring[t % 256];
-                    g.strum(e.t, e.held, e.justPressed, e.isTap);
+                const uint32_t end = g_head.load();
+                while (t != end) {
+                    const Ev e = g_ring[t % 256];
+                    if (e.t > now) { held = g.previousHeld; break; }
+                    held = e.held;
+                    if (!g_botAutoplay.load()) g.judge(e.t, held, e.stroke, g_tapMode.load());
                     t++;
                 }
                 g_tail.store(t);
@@ -9717,7 +9498,6 @@ int main() {
             memcpy(fb, g_stageCacheFb[stageVariant], (size_t)W * H * 4);
         }
 
-        double beatSec = 60.0 / (chart.bpm > 0 ? chart.bpm : 120.0);
 
         // O(1) Cached Current Song Section Header in Bottom-Right Corner (x = 1468, y = 1012, w = 424, h = 48)
         // Leaves the entire 1920px top of the screen 100% open for centered high-definition synced lyrics!
@@ -9749,15 +9529,14 @@ int main() {
         // ====================================================================
         // 2. SYNCHRONIZED MEASURE LINES & HELD GUITAR STRING GLOW
         // ====================================================================
-        int firstBeat = (int)std::floor(now / (beatSec * 0.5));
-        int lastBeat = (int)std::ceil((now + highwayDur) / (beatSec * 0.5));
-        for (int bIdx = firstBeat; bIdx <= lastBeat; bIdx++) {
-            double bt = bIdx * (beatSec * 0.5);
-            double fp = 1.0 - (bt - now) / highwayDur;
-            if (fp < 0.0 || fp > 1.25) continue;
-            int curW = TOP_W + (int)((BOT_W - TOP_W) * fp);
+        static HighwayFade fade;
+        fade.begin(fb);
+        highway::beats(chart, now - .35 * highwayDur, now + highwayDur, [&](double bt, int bIdx) {
+            double fp = highway::project(bt - now, highwayDur);
+            int curW = int(highway::width(fp));
             int curX0 = (W - curW) / 2;
-            int curY = HORIZON_Y + (int)((HIT_Y - HORIZON_Y) * fp);
+            int curY = int(highway::y(fp) + .5f);
+            if (curY >= H) return;
             if (bIdx % 8 == 0) {
                 hlineAlpha(fb, curX0, curX0 + curW, curY, 3, C(210, 218, 230), 140);
             } else if (bIdx % 2 == 0) {
@@ -9765,19 +9544,16 @@ int main() {
             } else {
                 hlineAlpha(fb, curX0, curX0 + curW, curY, 1, C(100, 116, 139), 45);
             }
-        }
+        });
 
         // Highlight only held guitar strings (unpressed strings are already in g_stageCacheFb)
         if (held != 0) {
             for (int y = HORIZON_Y; y < H; y++) {
                 double p = (double)(y - HORIZON_Y) / (double)(HIT_Y - HORIZON_Y);
-                int curW = TOP_W + (int)((BOT_W - TOP_W) * p);
-                int curX0 = (W - curW) / 2;
-                float laneW = (float)curW / 5.0f;
                 uint32_t* row = fb + (size_t)y * W;
                 for (int l = 0; l < 5; l++) {
                     if ((held >> l) & 1) {
-                        int sx = curX0 + (int)((l + 0.5f) * laneW);
+                        int sx = int(W * .5f + highway::offset(l, p) + .5f);
                         row[sx] = bright[l];
                         if (p > 0.45 && sx + 1 < W) row[sx + 1] = bright[l];
                     }
@@ -9788,7 +9564,6 @@ int main() {
         // ====================================================================
         // 3. PERSPECTIVE SUSTAIN TAILS, 3D FRET RECEPTORS, 3D NOTE GEMS & FLAMES
         // ====================================================================
-        int activeLanesForDiff = (selectedDiff == 0) ? 3 : (selectedDiff == 1) ? 4 : 5;
         int hitX0 = (W - BOT_W) / 2;
         float hitLaneW = (float)BOT_W / 5.0f;
 
@@ -9806,15 +9581,27 @@ int main() {
             double dt = n.time - now;
             if (dt > highwayDur + 0.05) break;
             if (n.sustain <= 0.0) continue;
-            if (n.hit && !n.sustainActive && (now > n.time + n.sustain)) continue;
+            if (now > n.time + n.sustain + .35 * highwayDur) continue;
 
-            double np = 1.0 - dt / highwayDur;
-            double startP = n.hit ? 1.0 : std::max(0.0, np);
-            double endP = std::max(0.0, 1.0 - ((n.time + n.sustain) - now) / highwayDur);
+            double startP = n.hit ? 1.0 : highway::project(dt, highwayDur);
+            double endP = highway::project(dt + n.sustain, highwayDur);
             if (startP <= endP) continue;
 
-            int y1 = std::min(H - 1, HORIZON_Y + (int)((HIT_Y - HORIZON_Y) * startP));
-            int y2 = std::max(HORIZON_Y, HORIZON_Y + (int)((HIT_Y - HORIZON_Y) * endP));
+            int y1 = std::min(H, int(highway::y(startP) + .5f));
+            int y2 = std::max(HORIZON_Y, int(highway::y(endP) + .5f));
+            if (n.mask & 32) {
+                bool dead = n.missed || (n.hit && !n.sustainActive);
+                uint32_t color = dead ? C(70, 72, 90) : g.spActive ? C(55, 190, 244) : C(179, 98, 245);
+                for (int y = y2; y < y1; ++y) {
+                    int radius = int(.43f * (TOP_W + (y - HORIZON_Y) * highway::slope));
+                    hlineAlpha(fb, W/2 - radius, W/2 + radius, y, 1, color, dead ? 50 : 105);
+                    for (int side : {-1, 1}) {
+                        int x = W/2 + side * radius;
+                        hline(fb, x - 2, x + 2, y, 1, color);
+                    }
+                }
+                continue;
+            }
 
             for (int l = 0; l < 5; l++) {
                 if (!(n.mask & (1 << l))) continue;
@@ -9827,10 +9614,8 @@ int main() {
 
                 for (int sy = y2; sy < y1; sy++) {
                     double sp = (double)(sy - HORIZON_Y) / (double)(HIT_Y - HORIZON_Y);
-                    int sw = TOP_W + (int)((BOT_W - TOP_W) * sp);
-                    int sx0 = (W - sw) / 2;
-                    float slw = (float)sw / 5.0f;
-                    int cx = sx0 + (int)((l + 0.5f) * slw);
+                    float slw = highway::width(sp) / 5.0f;
+                    int cx = int(W * .5f + highway::offset(l, sp) + .5f);
 
                     // Clone Hero / Guitar Hero Whammy Bar Sinusoidal Wiggle on Held Extended Notes (ONLY when whammy is deflected!)
                     if (activelyHeldTail && whammyAmt > 0.02f) {
@@ -9911,7 +9696,7 @@ int main() {
         for (int l = 0; l < 5; l++) {
             float rxCenter = hitX0 + (l + 0.5f) * hitLaneW;
             bool isHeld = ((held >> l) & 1) != 0;
-            bool laneEnabled = (l < activeLanesForDiff);
+            bool laneEnabled = true; // authored lower difficulties can use all five lanes
             double flameAge = now - g.laneFlameTime[l];
             bool isSustainedOrHit = activeSustainLane[l] || (flameAge >= 0.0 && flameAge <= 0.18);
             float radX = hitLaneW * 0.465f;
@@ -9919,44 +9704,33 @@ int main() {
             drawCloneHeroReceptor(fb, rxCenter, (float)HIT_Y, radX, radY, col[l], bright[l], isHeld, laneEnabled, isSustainedOrHit);
         }
 
-        // Pass B: 3D Note Gems (Strum, HOPO, Star Power Stars, 3D Cylindrical Open Bars, & Missed Pass-Through)
-        for (size_t i = g.first; i < chart.notes.size(); i++) {
-            const Note& n = chart.notes[i];
-            double dt = n.time - now;
-            if (dt > highwayDur + 0.05) break;
+        // Draw far to near. Never enlarge a low-resolution sprite at the line.
+        size_t stop = g.first;
+        while (stop < chart.notes.size() && chart.notes[stop].time <= now + highwayDur) ++stop;
+        while (stop > g.first) {
+            const Note& n = chart.notes[--stop];
+            double p = highway::project(n.time - now, highwayDur);
+            if (highway::y(p) > H + 80) break;
             if (n.hit) continue;
-            if (dt < -0.22) continue;
-
-            double np = 1.0 - dt / highwayDur;
-            if (np < 0.0 || np > 1.22) continue;
-
-            int curW = TOP_W + (int)((BOT_W - TOP_W) * np);
-            int curX0 = (W - curW) / 2;
-            int curY = HORIZON_Y + (int)((HIT_Y - HORIZON_Y) * np);
-            float laneW = (float)curW / 5.0f;
-
             if (n.mask & 32) {
-                drawOpenNoteBar3D(fb, curX0, curW, curY, np, n.isStarPower || g.spActive, n.missed);
+                int w = int(highway::width(p) + .5f);
+                drawOpenNoteBar3D(fb, (W - w)/2, w, int(highway::y(p) + .5f),
+                    double(w) / BOT_W, n.isStarPower || g.spActive, n.missed, n.isHopo, n.isTap);
             } else {
-                float gemRx = std::max(10.0f, laneW * 0.385f);
-                float gemRy = std::max(6.0f, gemRx * 0.515f);
-                for (int l = 0; l < 5; l++) {
-                    if (!(n.mask & (1 << l))) continue;
-                    float nx = curX0 + (l + 0.5f) * laneW;
-                    uint32_t gemCol = g.spActive ? C(56, 189, 248) : col[l];
-                    drawCloneHeroGem(fb, nx, (float)curY, gemRx, gemRy, gemCol, n.isHopo, n.isStarPower || g.spActive, n.missed);
-                }
+                for (int l = 0; l < 5; ++l) if (n.mask & (1 << l))
+                    drawRoadGem(fb, l, p, col[l], n.isHopo, n.isTap, n.isStarPower || g.spActive, n.missed);
             }
         }
+        fade.finish(fb);
 
-        // Pass C: Receptor Hit Flame Plumes (0.38s upward-shooting burst) & Sustain Active Electric Cyan Star Sparks
+        // Hit feedback
         for (int l = 0; l < 5; l++) {
             float rxCenter = hitX0 + (l + 0.5f) * hitLaneW;
             if (activeSustainLane[l]) {
                 drawSustainActiveFlare(fb, rxCenter, (float)HIT_Y, now, g.spActive, col[l], bright[l], whammyAmt);
             }
             double flameAge = now - g.laneFlameTime[l];
-            if (flameAge >= 0.0 && flameAge <= 0.38) {
+            if (flameAge >= 0.0 && flameAge <= flameDuration) {
                 drawReceptorHitFlame(fb, rxCenter, (float)HIT_Y, flameAge, g.spActive, col[l], bright[l], now, l);
             }
         }

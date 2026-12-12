@@ -1052,7 +1052,7 @@ public:
             double p = (double)(y - horizonY) / (double)(hitY - horizonY);
             int curW = topW + (int)((botW - topW) * p);
             int curX0 = (1920 - curW) / 2;
-            int railW = std::max(8, (int)(7 + 18 * p));
+            int railW = std::max(10, (int)(9 + 22 * p));
             int hwyLeft = std::max(0, curX0 - railW);
             int hwyRight = std::min(1920, curX0 + curW + railW);
 
@@ -1081,14 +1081,26 @@ public:
                 if (hwyRight > rightRailStart) {
                     memcpy(dstRow + rightRailStart, cacheRow + rightRailStart, (size_t)(hwyRight - rightRailStart) * 4);
                 }
-                float laneW = (float)curW / 5.0f;
+                double laneW = (topW + (botW - topW) * p) / 5.;
                 for (int div = 1; div < 5; div++) {
-                    int ix = curX0 + (int)(div * laneW);
+                    int ix = int(960 + (div - 2.5) * laneW);
                     if ((unsigned)ix < 1920u) dstRow[ix] = cacheRow[ix];
                 }
                 for (int l = 0; l < 5; l++) {
-                    int sx = curX0 + (int)((l + 0.5f) * laneW);
+                    int sx = int(960.5 + (l - 2) * laneW);
                     if ((unsigned)sx < 1920u) dstRow[sx] = cacheRow[sx];
+                }
+            }
+            // Fade the top into the current video frame, including the rails.
+            if (y - horizonY < 80) {
+                float t = (y - horizonY) / 80.f;
+                int a = int(256 * t * t * (3 - 2*t));
+                for (int x = hwyLeft; x < hwyRight; ++x) {
+                    uint32_t c = dstRow[x], v = vidRow[x];
+                    constexpr uint32_t rb = 0x00ff00ff, green = 0x0000ff00;
+                    dstRow[x] = 0xff000000u |
+                        ((((c & rb)*a + (v & rb)*(256-a)) >> 8) & rb) |
+                        ((((c & green)*a + (v & green)*(256-a)) >> 8) & green);
                 }
             }
         }

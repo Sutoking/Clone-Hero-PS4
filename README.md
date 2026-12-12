@@ -1,16 +1,43 @@
-# Clone Hero PS4 • Riffmaster R1
+# Clone Hero PS4 • Riffmaster R2
 
-This experimental build adds PlayStation PDP Riffmaster input to [rieuxmin's native PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4). It was cross-compiled and tested with simulated input. Physical PS4 testing is still pending.
+R2 keeps the PlayStation PDP Riffmaster support from [R1](https://github.com/Sutoking/Clone-Hero-PS4/tree/c43d261b74447225f96e15e173855620ebf375af) and changes how [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4) draws and judges five-fret charts. The R2 build has been tested on a development host. Frame pacing, latency and controller response still need a playthrough on a physical PS4.
 
 ## Try it on a PS4
 
 1. Set the guitar's switch beside the charging port to **PS4**, insert its USB receiver and press the PS button. Check that the guitar controls the dashboard.
-2. Install `CloneHero-Riffmaster-1.63-R1.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster**. Its title ID is `RIFM01630`. If you see a prompt to replace your original game, cancel and check the filename.
+2. Install `CloneHero-Riffmaster-1.63-R2.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R2**. Its title ID is `RIFM01631`. If you see a prompt to replace your original game, cancel and check the filename.
 3. Press **Options** on the title screen to enter **Input Test**. A DualShock 4 works for this too. Set the controller down after entering the test so its buttons don't confuse the readings.
 4. Press each fret on both rows. The corresponding G, R, Y, B and O boxes should light. Hold green and orange together, then strum once down and once up. Both counters should increase by one. Release everything and check that no fret stays lit.
 5. Press **Options** to leave the test. Select Quickplay with green, choose a song and verify the same notes in play. The default preset requires strumming. Red goes back in menus. Options pauses during a song.
 
-The two app installs share songs and backgrounds, including `/data/GH/`. They can both change those shared files. R1 keeps its settings and play statistics in `/data/GH/riff_settings.ini` and `/data/GH/riff_stats.ini`. It does not import your old control map or calibration.
+R2 can sit alongside R1 (`RIFM01630`). Both use the same song and background directories, including `/data/GH/`. When R2 has no settings file, it reads R1's settings, including calibration, remaps and All-Taps mode. R2 writes its own `/data/GH/riff2_settings.ini` and `/data/GH/riff2_stats.ini`. Scores from the two timing systems stay separate.
+
+## Tuning R2
+
+Start with a familiar Expert track at 100% speed, Standard timing and **All-Taps off**. Leave calibration where it was for the first comparison. Change one setting at a time.
+
+- **Settings → Highways → Highway Note Speed / Hyperspeed** changes the read time from 75% to 150% speed in 5% steps. Left and right adjust it. Cross resets to 100%. Expert shows 1.30 seconds of travel at 100%, including the fade.
+- **Settings → Audio / Timing → Hit Timing** changes the early and late windows. Tight uses R1's window sizes with the new mechanics. Standard is the default. These are tuning choices for this fork. Exact parity with any other game's timing engine hasn't been measured.
+- **Audio Latency Calibration Offset** moves the whole window. Adjust it if hits consistently land early or late. Speed only changes the view.
+
+| Timing | Easy | Medium | Hard | Expert | Fret grace after strum |
+| --- | --- | --- | --- | --- | --- |
+| Tight | ±85 ms | ±78 ms | ±74 ms | ±70 ms | 20 ms |
+| Standard | ±95 ms | ±88 ms | ±84 ms | ±80 ms | 32 ms |
+| Relaxed | ±105 ms | ±98 ms | ±94 ms | ±90 ms | 40 ms |
+
+A strum must land in the window. If the frets arrive slightly later, grace applies only to the same note. A second strum remains a separate input. Single notes allow lower frets to stay anchored. Chords require the exact shape. Open bars use no frets.
+
+| Gem | How to play |
+| --- | --- |
+| Small centre dot | Strum. |
+| Large white cap | Hammer on or pull off during a streak, or strum. Strum to restart a broken chain. |
+| White ring | Tap even without a streak, or strum. |
+| Cyan points | Star Power phrase or active Star Power. Read the centre as usual. |
+
+Fret presses and releases are timestamped alongside strums. A strum immediately following a hammer-on or tap can complete that gesture once. A valid next note takes priority. Notes, sustain ribbons and beat lines share a projection. They fade in at the top, and beat lines follow tempo changes. The software renderer evaluates each moving gem at its current depth.
+
+The readers preserve authored lower difficulties. The five-fret path reads natural HOPOs, forced notes, taps, open sustains and authored Star Power spans. Both `hopo_frequency` and `eighthnote_hopo` are supported. The upstream fallbacks for missing difficulties, missing Star Power and missing chart data still apply. See the [chart and MIDI format references](https://github.com/TheNathannator/GuitarGame_ChartFormats/tree/3d3640574821e1f7f0ec4be70627893aa88fdff6/docs/Chart-File-Formats).
 
 ## If the guitar stays silent
 
@@ -49,6 +76,7 @@ The input worker polls independently of the 512-sample audio buffer. Separate US
 The upstream 1.63 tag points to a tree whose build version is 1.22. This branch imports the separate [1.63 release source archive](https://github.com/rieuxmin/Clone-Hero-PS4/releases/tag/1.63) before the Riffmaster changes.
 
 - Source archive SHA-256 `dbe165cad12f55816b613c25e73bf42c0052a0b155248c7dcf876189e4840059`
+- R2 test PKG SHA-256 `3e995767c17817eb5f97e9c57001bdf8efd718cdf7f43a5b50f5dd91c20f7c1c` (7,798,784 bytes).
 - R1 test PKG SHA-256 `08146e1465581aec780cce688d41f20c8dec5a9add15dba9111966705a387beb` (7,733,248 bytes). Timestamps and fetched dependencies can change future hashes.
 
 Use Linux with [OpenOrbis 0.5.4](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/tag/v0.5.4), Clang and LLD (tested with 19.1.7), a host C++17 compiler, Python 3, curl, tar, sed and Bash. The first build downloads upstream audio, video and TLS dependencies. The bundled PkgTool.Core used for R1 required libssl 1.1 in its local runtime search path.
@@ -58,10 +86,10 @@ export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 ./tests/run.sh
 ./build_pkg.sh
-"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R1.pkg
+"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R2.pkg
 ```
 
-The host tests use real OpenOrbis types and simulated device calls. They exercise all 1,024 two-row fret combinations, invalid reports, both strum directions, tilt hysteresis, nine notes in the scoring engine, multiple users, reconnects, native and USB selection, timeout cleanup and a busy USB interface. The R1 package passed 29 package checks and its executable, modules and game assets were compared against the staging files after extraction. These checks cannot establish boot or hardware compatibility.
+The host tests use real OpenOrbis types and simulated device calls. They exercise all 1,024 two-row fret combinations, invalid reports, both strum directions, tilt hysteresis, nine notes in the scoring engine, multiple users, reconnects, native and USB selection, timeout cleanup and a busy USB interface. R2 adds tests for timing boundaries, strum grace, HOPO chains, taps, real file parsing, tempo changes and the highway projection at every speed setting. The R2 package passed 29 package checks. Its 25 non-metadata files matched the staging files after extraction. These checks cannot establish boot or hardware compatibility.
 
 ### Input references
 
@@ -69,7 +97,7 @@ The host tests use real OpenOrbis types and simulated device calls. They exercis
 - [OpenOrbis Pad interface](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/blob/master/include/orbis/Pad.h) and [shadPS4 class data layout](https://github.com/shadps4-emu/shadPS4/blob/main/src/core/libraries/pad/pad.h)
 - [PDP PlayStation guitar quick start](https://cdn.turtlebeach.com/device/qig/riffmaster/riffmaster_410-1674-v1.pdf)
 
-The upstream game remains under GPLv3. See [LICENSE](LICENSE). This fork changes input, the title-screen panel, settings, packaging and tests. The following installation notes come from the upstream release.
+The upstream game remains under GPLv3. See [LICENSE](LICENSE). This fork changes input, the title-screen panel, chart loading, scoring, rendering, settings, packaging and tests. The following installation notes come from the upstream release.
 
 ## Installing Songs via FTP
 
