@@ -33,6 +33,7 @@ extern "C" int nanosleep(const struct timespec*, struct timespec*);
 #include <orbis/VideoOut.h>
 #include <orbis/UserService.h>
 #include <orbis/Pad.h>
+#include "riff_input.h"
 #include <orbis/AudioOut.h>
 extern "C" int sceSystemServiceHideSplashScreen(void);
 extern "C" int sceSystemServiceLoadExec(const char* path, char* const argv[]);
@@ -3510,7 +3511,7 @@ static int64_t g_playSeqCounter = 1;
 
 static void loadSongPlayStats() {
     g_songStatsMap.clear();
-    FILE* f = fopen("/data/GH/song_stats.ini", "rb");
+    FILE* f = fopen("/data/GH/riff_stats.ini", "rb");
     if (!f) return;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
@@ -3545,7 +3546,7 @@ static void loadSongPlayStats() {
 
 static void saveSongPlayStats() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/song_stats.ini", "wb");
+    FILE* f = fopen("/data/GH/riff_stats.ini", "wb");
     if (!f) return;
     for (const auto& kv : g_songStatsMap) {
         if (kv.second.playCount > 0 || kv.second.lastPlayedSeq > 0 || kv.second.bestScore > 0) {
@@ -4389,13 +4390,13 @@ static int pickRandomHighwayIndex(int currentIdx) {
 }
 
 // 0: Standard DS4, 1: Bumpers + Triggers, 2: Alt Classic, 3: USB Guitar, 4: Custom Remap
-static int controllerPreset = 0;
+static int controllerPreset = 3;
 static const int NUM_CTRL_PRESETS = 5;
 static const char* controllerPresetNames[5] = {
     "Standard DualShock (Cross/Circle/Tri/Sq/R1)",
     "Bumpers + Triggers (L2/L1/R1/R2/Cross)",
     "Alt Classic (Cross/Circle/Tri/Sq/L1)",
-    "USB Guitar (GH / Rock Band PS3/PS4)",
+    "Riffmaster PS4 (G / R / Y / B / O)",
     "Custom User Mapping"
 };
 
@@ -4437,23 +4438,13 @@ static void applyControllerPreset(int preset) {
         g_laneMasks[4].store(ORBIS_PAD_BUTTON_L1);
         g_laneMasks[5].store(ORBIS_PAD_BUTTON_R2);
     } else if (controllerPreset == 3) {
-        // Authentic PS3/PS4 Guitar Hero & Rock Band USB Guitar layout:
-        // - Green Fret: R2 trigger (or L2 on RB4 Stratocasters)
-        // - Red Fret: Circle
-        // - Yellow Fret: Triangle
-        // - Blue Fret: Cross
-        // - Orange Fret: Square / R1
-        // - Star Power: Touchpad / Select / Back / Tilt
-        g_laneMasks[0].store(ORBIS_PAD_BUTTON_R2 | ORBIS_PAD_BUTTON_L2);
-        g_laneMasks[1].store(ORBIS_PAD_BUTTON_CIRCLE);
-        g_laneMasks[2].store(ORBIS_PAD_BUTTON_TRIANGLE);
-        g_laneMasks[3].store(ORBIS_PAD_BUTTON_CROSS);
-        g_laneMasks[4].store(ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_R1);
-        g_laneMasks[5].store(ORBIS_PAD_BUTTON_TOUCH_PAD | ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_OPTIONS);
+        for (int i = 0; i < 5; ++i) g_laneMasks[i].store(riff::frets[i]);
+        g_laneMasks[5].store(riff::power);
     }
 }
 
 static const char* getButtonMaskName(int mask) {
+    if (mask == int(riff::power)) return "P1 / TILT / R2";
     if (mask == (ORBIS_PAD_BUTTON_R2 | ORBIS_PAD_BUTTON_L2)) return "GUITAR GREEN (R2/L2)";
     if (mask == (ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_R1)) return "GUITAR ORANGE (SQ/R1)";
     if (mask == (ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_L1)) return "R1 / L1 BUMPERS";
@@ -4786,17 +4777,18 @@ static std::atomic<int> g_held{0}, g_calibMs{0};
 static std::atomic<int> g_uiPressed{0};
 static std::atomic<int> g_stickYDelta{0};
 static std::atomic<int> g_stickXDelta{0};
-static std::atomic<bool> g_tapMode{true};
+static std::atomic<bool> g_tapMode{false};
 static std::atomic<bool> g_botAutoplay{false};
 static std::atomic<bool> g_appQuitRequested{false};
 
 static Ev g_ring[256];
 static std::atomic<uint32_t> g_head{0}, g_tail{0};
-static int g_audio = -1, g_pad = -1;
+static int g_audio = -1;
+static riff::Input g_input;
 
 static void saveUserSettings() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/settings.ini", "wb");
+    FILE* f = fopen("/data/GH/riff_settings.ini", "wb");
     if (!f) return;
     fprintf(f, "highway_theme=%d\n", fretboardTheme);
     fprintf(f, "random_highway=%d\n", g_randomHighwayEachSong ? 1 : 0);
@@ -4825,7 +4817,7 @@ static void saveUserSettings() {
 }
 
 static void loadUserSettings() {
-    FILE* f = fopen("/data/GH/settings.ini", "rb");
+    FILE* f = fopen("/data/GH/riff_settings.ini", "rb");
     if (!f) {
         recomputeThemeColorsFromHsv();
         return;
@@ -4894,8 +4886,6 @@ static void* audioThread(void*) {
     static short silence[GRAIN * 2];
     static short pcmBuf[GRAIN * 2];
     static short stemBuf[GRAIN * 2];
-    int prev = 0;
-    int prevHeld = 0;
     int lastHandledFlubSeq = 0;
     int activeFlubVariant = 0;
     int activeFlubPos = FLUB_FRAMES;
@@ -5072,81 +5062,52 @@ static void* audioThread(void*) {
         sceAudioOutOutput(g_audio, outPtr);
         g_audioTicks.fetch_add(GRAIN);
 
-        OrbisPadData pd;
-        if (scePadReadState(g_pad, &pd) != 0) continue;
-        int b = pd.buttons;
+    }
+    return nullptr;
+}
 
-        // Track live Whammy bar / Analog Stick deflection (smoothed envelope)
-        float rawWhammy = (state == STATE_PLAYING) ? extractWhammyFromPad(pd, b) : 0.0f;
-        float curWhammy = g_whammyAmount.load();
-        float nextWhammy = (rawWhammy > curWhammy)
-            ? std::min(1.0f, curWhammy + 0.08f)
-            : std::max(0.0f, curWhammy - 0.035f);
-        g_whammyAmount.store(nextWhammy);
-
-        // Real-time 5-lane fret evaluation from customizable g_laneMasks[0..4]
-        int held = 0;
-        for (int l = 0; l < 5; l++) {
-            if (b & g_laneMasks[l].load()) {
-                held |= (1 << l);
-            }
-        }
-        g_held.store(held);
-
-        int pressed = b & ~prev;
-        int justPressedFrets = held & ~prevHeld;
-        prev = b;
-        prevHeld = held;
-
-        if (pressed != 0) {
-            g_uiPressed.fetch_or(pressed);
-        }
-
-        static int s_stickDebounceY = 0;
-        static int s_stickDebounceX = 0;
-        if (s_stickDebounceY > 0) s_stickDebounceY--;
-        if (s_stickDebounceX > 0) s_stickDebounceX--;
-        if (sizeof(OrbisPadData) >= 8) {
-            const uint8_t* raw = reinterpret_cast<const uint8_t*>(&pd);
-            int lx = (int)raw[4]; // left stick X: 0=left, 255=right
-            int ly = (int)raw[5]; // left stick Y: 0=up, 255=down
-            int rx = (int)raw[6]; // right stick X
-            int ry = (int)raw[7]; // right stick Y
-
-            if (ly >= 85 && ly <= 170 && ry >= 85 && ry <= 170) {
-                s_stickDebounceY = 0;
-            } else if (s_stickDebounceY == 0) {
-                if (ry < 50 || ly < 50) {
-                    g_stickYDelta.store(-1);
-                    s_stickDebounceY = 38;
-                } else if (ry > 205 || ly > 205) {
-                    g_stickYDelta.store(1);
-                    s_stickDebounceY = 38;
-                }
-            }
-
-            if (lx >= 85 && lx <= 170 && rx >= 85 && rx <= 170) {
-                s_stickDebounceX = 0;
-            } else if (s_stickDebounceX == 0) {
-                if (rx < 50 || lx < 50) {
-                    g_stickXDelta.store(-1);
-                    s_stickDebounceX = 48;
-                } else if (rx > 205 || lx > 205) {
-                    g_stickXDelta.store(1);
-                    s_stickDebounceX = 48;
-                }
-            }
-        }
-
-        if (state == STATE_PLAYING) {
-            bool strummed = (pressed & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN)) != 0;
-            bool tapTriggered = g_tapMode.load() && (justPressedFrets != 0);
-            if (strummed || tapTriggered) {
-                uint32_t h = g_head.load();
-                g_ring[h % 256] = {songTime(), held, justPressedFrets, !strummed && tapTriggered};
+static void* instrumentThread(void*) {
+    riff::Edges edges;
+    uint64_t repeatX = 0, repeatY = 0, lastAnalog = 0;
+    while (!g_input.stop.load()) {
+        OrbisPadData sticks{};
+        bool guitar = false;
+        riff::State s = g_input.poll(sticks, guitar);
+        uint32_t map[5];
+        for (int i = 0; i < 5; ++i) map[i] = g_laneMasks[i].load();
+        const auto e = edges.update(s, map, guitar);
+        g_held.store(e.held);
+        if (e.pressed) g_uiPressed.fetch_or(int(e.pressed));
+        const uint64_t clock = sceKernelGetProcessTime();
+        const bool playing = g_appState.load() == STATE_PLAYING;
+        // The event queue has one producer. Never overwrite an unread strum.
+        if (playing && (e.strummed || (g_tapMode.load() && e.newFrets))) {
+            const uint32_t h = g_head.load();
+            if (h - g_tail.load() < 256) {
+                g_ring[h % 256] = {songTime(), e.held, e.newFrets, !e.strummed};
                 g_head.store(h + 1);
             }
         }
+        // Preserve the mixer's original analog response time at a faster input rate.
+        if (clock - lastAnalog >= 10000) {
+            lastAnalog = clock;
+            float w = playing ? std::max(s.whammy / 255.0f,
+                      extractWhammyFromPad(sticks, sticks.buttons)) : 0.f;
+            float old = g_whammyAmount.load();
+            g_whammyAmount.store(std::clamp(w, old - 0.035f, old + 0.08f));
+        }
+        if (!playing) {
+            auto move = [clock](int a, int b, int c, uint64_t& repeat, std::atomic<int>& delta) {
+                int d = (a < 50 || b < 50 || c < 50) ? -1 :
+                        (a > 205 || b > 205 || c > 205) ? 1 : 0;
+                if (!d) repeat = 0;
+                else if (clock >= repeat) { delta.store(d); repeat = clock + 400000; }
+            };
+            move(sticks.leftStick.x, sticks.rightStick.x, s.x, repeatX, g_stickXDelta);
+            move(sticks.leftStick.y, sticks.rightStick.y, s.y, repeatY, g_stickYDelta);
+        }
+        g_input.show(e.pressed);
+        sceKernelUsleep(2000);
     }
     return nullptr;
 }
@@ -5372,6 +5333,8 @@ static void drawWallpaperPhotoPreview(uint32_t* fb, int px, int py, int pw, int 
 }
 
 
+#include "riff_panel.h"
+
 // ---------------------------------------------------------------- Main Application Loop
 int main() {
     OrbisUserServiceInitializeParams up; up.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
@@ -5383,6 +5346,7 @@ int main() {
 
     initGuitarFlubSounds();
     initCrowdCheerSound();
+    applyControllerPreset(3);
     loadUserSettings();
     loadSongPlayStats();
     initStarLookups();
@@ -5393,8 +5357,7 @@ int main() {
 
     std::vector<SongEntry> catalog = discoverSongs();
 
-    scePadInit();
-    g_pad = scePadOpen(uid, 0, 0, NULL);
+    g_input.start(uid, instrumentThread);
     sceAudioOutInit();
     g_audio = sceAudioOutOpen(ORBIS_USER_SERVICE_USER_ID_SYSTEM, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, GRAIN, RATE, ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
     g_submitted.store(-(int64_t)(LEAD * RATE));
@@ -5456,7 +5419,22 @@ int main() {
         if (state == STATE_MAIN_MENU) {
             ensureMenuBackdropVideoOpen(false);
 
+            static bool testMode = false;
             int stickY = g_stickYDelta.exchange(0);
+            g_stickXDelta.store(0);
+            if (pressed & ORBIS_PAD_BUTTON_OPTIONS) {
+                testMode = !testMode;
+                pressed = 0;
+                stickY = 0;
+            }
+            if (testMode) {
+                if (pressed & ORBIS_PAD_BUTTON_RIGHT)
+                    g_input.mode.store((g_input.mode.load()+1) % riff::ModeCount);
+                if (pressed & ORBIS_PAD_BUTTON_LEFT)
+                    g_input.mode.store((g_input.mode.load()+riff::ModeCount-1) % riff::ModeCount);
+                pressed = 0;
+                stickY = 0;
+            }
             if ((pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0) {
                 mainMenuCursor = (mainMenuCursor - 1 + 6) % 6;
             }
@@ -5511,10 +5489,7 @@ int main() {
                         sceAudioOutClose(g_audio);
                         g_audio = -1;
                     }
-                    if (g_pad >= 0) {
-                        scePadClose(g_pad);
-                        g_pad = -1;
-                    }
+                    g_input.finish();
                     sceSystemServiceLoadExec("exit", nullptr);
                     return 0;
                 }
@@ -5558,6 +5533,7 @@ int main() {
             }
             rect(fb, W - 452, 146, 388, 4, C(28, 42, 64));
             rect(fb, W - 452, 146, 180, 4, g_themeTrimSecondary);
+            drawRiffPanel(fb, testMode);
 
             flip();
             continue;
@@ -5724,7 +5700,7 @@ int main() {
                             }
                         }
                         g_laneMasks[g_remapListeningLane].store(candidateMask);
-                        controllerPreset = 3;
+                        controllerPreset = 4;
                         saveUserSettings();
                         snprintf(scanBannerText, sizeof(scanBannerText), "MAPPED FRET %d TO [%s]!",
                                  g_remapListeningLane + 1, getButtonMaskName(candidateMask));
@@ -6049,7 +6025,9 @@ int main() {
                     } else if (settingsCursor == 10) { // 11. Star Power Button
                         if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
                             int curM = g_laneMasks[5].load();
-                            g_laneMasks[5].store((curM == ORBIS_PAD_BUTTON_R2) ? ORBIS_PAD_BUTTON_L2 : ORBIS_PAD_BUTTON_R2);
+                            g_laneMasks[5].store(curM == ORBIS_PAD_BUTTON_R2 ? ORBIS_PAD_BUTTON_L2 :
+                                                      curM == ORBIS_PAD_BUTTON_L2 ? int(riff::power) : ORBIS_PAD_BUTTON_R2);
+                            controllerPreset = 4;
                             saveUserSettings();
                         }
                     }
@@ -6186,7 +6164,7 @@ int main() {
                 drawLiquidGlassBox(fb, 102, 676, 10, 34, 5, g_themeTrimPrimary, C(255, 255, 255), 245, 1);
                 drawTextHD(fb, 124, 677, "3. GAMEPLAY CONTROLS, WHAMMY, STAR POWER & VIEW MODES", g_themeTrimPrimary, true, 1680);
                 drawTextHD(fb, 112, 716, "• Song Browser: [X] Play   [OPTIONS] Song Menu / Switch Grid vs Wheel   [SQUARE] Multi-Select   [R2] Sort Mode", g_themeFontPrimary, false, 1700);
-                drawTextHD(fb, 112, 747, "• In-Game Controls: [R2 / Touchpad] Activate Star Power (50%+)   [Analog Stick] Whammy Bar on Held Sustains", g_themeFontSecondary, false, 1700);
+                drawTextHD(fb, 112, 747, "Riffmaster: [P1 / Tilt / R2] Star Power   [Options] Pause   [Strum] Up or Down   [Green / Red] Select or Back", g_themeFontSecondary, false, 1700);
                 drawTextHD(fb, 112, 778, "• Browser Layout Toggle: Switch between App-Tile Grid and Classic Wheel in Tab 5 (Controls) or via [OPTIONS].", g_themeFontSecondary, false, 1700);
                 drawTextHD(fb, 112, 809, "• Custom Remapping: In Tab 5 (Controls), select any Fret Lane and press [X] or [LEFT/RIGHT] to bind buttons.", C(253, 224, 71), false, 1700);
                 drawTextHD(fb, 112, 840, "• Theme Studio: In Tab 1 (Themes), customize all 8 UI color slots or choose from 12 macOS Liquid Glass presets!", C(52, 211, 153), false, 1700);
@@ -6391,7 +6369,7 @@ int main() {
                                 drawTextHDRight(fb, 1334, textY, btnBuf, laneAccentCols[ln], false, 560);
                             }
                         } else if (r == 10) {
-                            drawTextHDRight(fb, 1334, textY, "< R2 TRIGGER / TOUCHPAD >", g_themeTrimSecondary, false, 560);
+                            drawTextHDRight(fb, 1334, textY, getButtonMaskName(g_laneMasks[5].load()), g_themeTrimSecondary, false, 560);
                         }
                     }
                 }

@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0
+// PS4 Riffmaster input normalization. No console calls here, also used by the host tests.
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <orbis/_types/pad.h>
+
+namespace riff {
+constexpr uint16_t vendor = 0x0e6f, product = 0x024a;
+constexpr uint32_t frets[] = {
+    ORBIS_PAD_BUTTON_CROSS, ORBIS_PAD_BUTTON_CIRCLE, ORBIS_PAD_BUTTON_TRIANGLE,
+    ORBIS_PAD_BUTTON_SQUARE, ORBIS_PAD_BUTTON_L1
+};
+constexpr uint32_t power = ORBIS_PAD_BUTTON_R3 | ORBIS_PAD_BUTTON_TOUCH_PAD | ORBIS_PAD_BUTTON_R2;
+constexpr uint32_t strum = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN;
+constexpr uint32_t intercepted = 0x80000000u;
+struct State {
+    uint32_t buttons = 0;
+    uint8_t whammy = 0, tilt = 0;
+    uint8_t x = 128, y = 128;
+};
+inline uint32_t fretButtons(unsigned mask) {
+    uint32_t b = 0;
+    for (unsigned i = 0; i < 5; ++i) if (mask & (1u << i)) b |= frets[i];
+    return b;
+}
+inline int lanes(uint32_t buttons, const uint32_t* map) {
+    int mask = 0;
+    for (int i = 0; i < 5; ++i) if (buttons & map[i]) mask |= 1 << i;
+    return mask;
+}
+// Layout from PlasticBand's PS4 Rock Band guitar reports, including report ID.
+// The two fret rows have independent bits. L3 alone is the headstock stick click.
+inline bool decode(const uint8_t* p, size_t n, State& s) {
+    s = {};
+    if (!p || n != 64 || p[0] != 1 || (p[5] & 15) > 8 || (p[31] & 4)) return false;
+    const uint32_t u = ORBIS_PAD_BUTTON_UP, d = ORBIS_PAD_BUTTON_DOWN;
+    const uint32_t l = ORBIS_PAD_BUTTON_LEFT, r = ORBIS_PAD_BUTTON_RIGHT;
+    const uint32_t hat[9] = {u,u|r,r,r|d,d,d|l,l,l|u,0};
+    s.buttons = hat[p[5] & 15] | fretButtons(p[46] | p[47]);
+    // Some revisions also expose the PlayStation button aliases alone.
+    if (p[5] & 0x10) s.buttons |= ORBIS_PAD_BUTTON_SQUARE;
+    if (p[5] & 0x20) s.buttons |= ORBIS_PAD_BUTTON_CROSS;
+    if (p[5] & 0x40) s.buttons |= ORBIS_PAD_BUTTON_CIRCLE;
+    if (p[5] & 0x80) s.buttons |= ORBIS_PAD_BUTTON_TRIANGLE;
+    if (p[6] & 0x01) s.buttons |= ORBIS_PAD_BUTTON_L1;
+    if (p[6] & 0x20) s.buttons |= ORBIS_PAD_BUTTON_OPTIONS;
+    if (p[6] & 0x80) s.buttons |= ORBIS_PAD_BUTTON_R3;
+    if (p[7] & 0x02) s.buttons |= ORBIS_PAD_BUTTON_TOUCH_PAD;
+    s.whammy = p[44];
+    s.tilt = p[45];
+    s.x = p[1]; s.y = p[2];
+    return true;
+}
+struct Edges {
+    uint32_t last = 0;
+    int held = 0;
+    bool raised = false, armed = false;
+    struct Event { uint32_t pressed; int held, newFrets; bool strummed; };
+    Event update(State s, const uint32_t* map, bool guitar) {
+        if (!guitar) raised = armed = false;
+        else if (s.tilt < 130) { armed = true; raised = false; }
+        else if (armed && s.tilt >= 200) raised = true;
+        if (raised) s.buttons |= ORBIS_PAD_BUTTON_TOUCH_PAD;
+        uint32_t pressed = s.buttons & ~last;
+        int now = lanes(s.buttons, map);
+        Event e{pressed, now, now & ~held, (pressed & strum) != 0};
+        last = s.buttons; held = now;
+        return e;
+    }
+};
+} // namespace riff

@@ -29,3 +29,6 @@ Thumbs.db
 *.bak
 .vscode/
 .idea/
+
+bearssl-0.6/
+openh264-2.4.1/

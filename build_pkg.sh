@@ -74,7 +74,7 @@ else:
     print("01.36")
 ' "$BUILD_VER")"
 
-PKG_FILENAME="hero_v${BUILD_VER}.pkg"
+PKG_FILENAME="CloneHero-Riffmaster-${BUILD_VER}-R1.pkg"
 NEXT_BUILD_VER="$(python3 -c '
 import sys, re
 v = sys.argv[1]
@@ -358,12 +358,13 @@ rm -f "$BUILD_DIR/ps4_main.o" "$BUILD_DIR/hero.elf" "$BUILD_DIR/hero.oelf"
 
 clang++ --target=x86_64-pc-freebsd12-elf -std=c++17 -fPIC -O3 -msse4.1 -ffast-math -fno-exceptions -fno-rtti \
     -DBUILD_VERSION_STR="\"v${BUILD_VER}\"" \
-    -DBUILD_FULL_STR="\"BUILD v${BUILD_VER}\"" \
+    -DBUILD_FULL_STR="\"RIFFMASTER R1 / v${BUILD_VER}\"" \
     -DHAVE_BEARSSL=1 \
     -DHAVE_OPENH264=1 \
     -isysroot "$OO_PS4_TOOLCHAIN" \
     -isystem "$OO_PS4_TOOLCHAIN/include/c++/v1" \
     -isystem "$OO_PS4_TOOLCHAIN/include" \
+    -idirafter "$OO_PS4_TOOLCHAIN/include/orbis/_types" \
     -I"$OPUS_SRC/include" \
     -I"$BEARSSL_SRC/inc" \
     -I"$OPENH264_SRC/codec/api/wels" \
@@ -384,7 +385,7 @@ ld.lld -m elf_x86_64 -pie --script "$OO_PS4_TOOLCHAIN/link.x" --eh-frame-hdr \
     "$OPUS_OBJ_DIR/"*.o \
     "$BEARSSL_OBJ_DIR/"*.o \
     "$OPENH264_OBJ_DIR/"*.o \
-    -lc++ -lc -lkernel -lSceVideoOut -lSceAudioOut -lScePad -lSceUserService -lSceSystemService $EXTRA_NET_LIB
+    -lc++ -lc -lkernel -lSceVideoOut -lSceAudioOut -lScePad -lSceSysmodule -lSceUsbd -lSceUserService -lSceSystemService $EXTRA_NET_LIB
 
 CREATE_FSELF="$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
 [ ! -x "$CREATE_FSELF" ] && CREATE_FSELF="$(command -v create-fself)"
@@ -420,12 +421,12 @@ for mod in libc.prx libSceFios2.prx; do
     if [ -z "$MOD_SRC" ]; then
         MOD_SRC="$(find "$OO_PS4_TOOLCHAIN" -name "$mod" 2>/dev/null | head -n 1 || true)"
     fi
-    if [ -n "$MOD_SRC" ] && [ -f "$MOD_SRC" ]; then
+    if [ -n "$MOD_SRC" ] && [ -s "$MOD_SRC" ]; then
         cp -f "$MOD_SRC" "$PKG_ROOT/sce_module/$mod"
         echo "  [+] Staged $mod from: $MOD_SRC"
     else
-        touch "$PKG_ROOT/sce_module/$mod"
-        echo "  [!] Warning: $mod not found in toolchain, created empty stub"
+        echo "Missing runtime module $mod" >&2
+        exit 1
     fi
 done
 
@@ -498,11 +499,11 @@ if [ -n "${PKG_TOOL:-}" ] && [ -x "$PKG_TOOL" ]; then
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" APP_VER --type Utf8 --maxsize 8 --value "$BUILD_VER_SFO"
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" ATTRIBUTE --type Integer --maxsize 4 --value 0
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" CATEGORY --type Utf8 --maxsize 4 --value "gd"
-    "$PKG_TOOL" sfo_setentry "$SFO_PATH" CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-BREW00100_00-GUITARHERO000000"
+    "$PKG_TOOL" sfo_setentry "$SFO_PATH" CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-RIFM01630_00-RIFFMASTER000001"
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" SYSTEM_VER --type Integer --maxsize 4 --value 0
-    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE --type Utf8 --maxsize 128 --value "Clone Hero PS4"
-    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE_ID --type Utf8 --maxsize 12 --value "BREW00100"
+    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE --type Utf8 --maxsize 128 --value "Clone Hero PS4 - Riffmaster"
+    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE_ID --type Utf8 --maxsize 12 --value "RIFM01630"
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" VERSION --type Utf8 --maxsize 8 --value "$BUILD_VER_SFO"
 else
     # Python fallback using standard Sony PSF format flags
@@ -515,11 +516,11 @@ entries = [
     ("APP_VER",         0x0204, 8,   build_ver_sfo.encode('ascii')[:7] + b"\x00"),
     ("ATTRIBUTE",       0x0404, 4,   struct.pack('<I', 0)),
     ("CATEGORY",        0x0204, 4,   b"gd\x00"),
-    ("CONTENT_ID",      0x0204, 48,  b"IV0000-BREW00100_00-GUITARHERO000000\x00"),
+    ("CONTENT_ID",      0x0204, 48,  b"IV0000-RIFM01630_00-RIFFMASTER000001\x00"),
     ("DOWNLOAD_DATA_SIZE", 0x0404, 4, struct.pack('<I', 0)),
     ("SYSTEM_VER",      0x0404, 4,   struct.pack('<I', 0)),
-    ("TITLE",           0x0204, 128, b"Clone Hero PS4\x00"),
-    ("TITLE_ID",        0x0204, 12,  b"BREW00100\x00"),
+    ("TITLE",           0x0204, 128, b"Clone Hero PS4 - Riffmaster\x00"),
+    ("TITLE_ID",        0x0204, 12,  b"RIFM01630\x00"),
     ("VERSION",         0x0204, 8,   build_ver_sfo.encode('ascii')[:7] + b"\x00"),
 ]
 entries.sort(key=lambda x: x[0])
@@ -595,7 +596,7 @@ gp4 = f'''<?xml version="1.0" encoding="utf-8" standalone="yes"?>
     <volume_type>pkg_ps4_app</volume_type>
     <volume_id>PS4VOLUME</volume_id>
     <volume_ts>{ts}</volume_ts>
-    <package content_id="IV0000-BREW00100_00-GUITARHERO000000" passcode="00000000000000000000000000000000" storage_type="digital50" app_type="full"/>
+    <package content_id="IV0000-RIFM01630_00-RIFFMASTER000001" passcode="00000000000000000000000000000000" storage_type="digital50" app_type="full"/>
     <chunk_info chunk_count="1" scenario_count="1">
       <chunks>
         <chunk id="0" layer_no="0" label="Chunk #0"/>
@@ -627,11 +628,13 @@ for cand in "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" "$(command -v PkgTool.Cor
 done
 
 export DOTNET_SYSTYPE_DISABLE=1
+rm -f "$SCRIPT_DIR/IV0000-RIFM01630_00-RIFFMASTER000001.pkg"
 "$PKG_TOOL" pkg_build "$GP4_PATH" "$SCRIPT_DIR"
+test -s "$SCRIPT_DIR/IV0000-RIFM01630_00-RIFFMASTER000001.pkg"
 
-# Rename generated IV0000-BREW00100_00-GUITARHERO000000.pkg to versioned hero_vX.XX.pkg + hero.pkg
-if [ -f "$SCRIPT_DIR/IV0000-BREW00100_00-GUITARHERO000000.pkg" ]; then
-    mv -f "$SCRIPT_DIR/IV0000-BREW00100_00-GUITARHERO000000.pkg" "$SCRIPT_DIR/$PKG_FILENAME"
+# Rename generated IV0000-RIFM01630_00-RIFFMASTER000001.pkg to versioned hero_vX.XX.pkg + hero.pkg
+if [ -f "$SCRIPT_DIR/IV0000-RIFM01630_00-RIFFMASTER000001.pkg" ]; then
+    mv -f "$SCRIPT_DIR/IV0000-RIFM01630_00-RIFFMASTER000001.pkg" "$SCRIPT_DIR/$PKG_FILENAME"
     cp -f "$SCRIPT_DIR/$PKG_FILENAME" "$SCRIPT_DIR/hero.pkg"
 fi
 
