@@ -22,72 +22,70 @@ DOWNLOAD_CANDIDATES=(
     "."
 )
 
-NEWEST_ZIP=""
-for d in "${DOWNLOAD_CANDIDATES[@]}"; do
-    if [ -d "$d" ]; then
-        CAND="$(find "$d" -maxdepth 2 -type f \( -name "ps4_hero_build_v1.2*.zip" -o -name "ps4_hero_build_latest.zip" -o -name "ps4_hero_build_v*.zip" \) 2>/dev/null | sort -V | tail -n 1 || true)"
-        if [ -n "$CAND" ] && [ -f "$CAND" ]; then
-            NEWEST_ZIP="$CAND"
-            break
-        fi
-    fi
-done
-
-if [ -n "$NEWEST_ZIP" ]; then
-    SHOULD_EXTRACT=0
-    if [ "$FORCE_PULL" -eq 1 ]; then
-        SHOULD_EXTRACT=1
-    elif [ ! -f "$SCRIPT_DIR/ps4_main.cpp" ]; then
-        SHOULD_EXTRACT=1
-    else
-        # If the downloaded zip is newer than our local ps4_main.cpp, auto-pull!
-        if [ "$NEWEST_ZIP" -nt "$SCRIPT_DIR/ps4_main.cpp" ]; then
-            SHOULD_EXTRACT=1
-        fi
-        # Or if local version is older than 1.21 and the zip is v1.21
-        if [[ "$NEWEST_ZIP" =~ "1.21" ]] && [ -f "$SCRIPT_DIR/.build_version" ]; then
-            LOC_VER="$(cat "$SCRIPT_DIR/.build_version" 2>/dev/null | tr -d '[:space:]' || echo "1.20")"
-            if awk "BEGIN {exit !($LOC_VER < 1.22)}"; then
-                SHOULD_EXTRACT=1
+# Only extract if explicitly requested via --pull / --update or if directory is empty
+if [ "$FORCE_PULL" -eq 1 ] || [ ! -f "$SCRIPT_DIR/ps4_main.cpp" ]; then
+    NEWEST_ZIP=""
+    for d in "${DOWNLOAD_CANDIDATES[@]}"; do
+        if [ -d "$d" ]; then
+            CAND="$(find "$d" -maxdepth 2 -type f \( -name "ps4_hero_build_v1.3*.zip" -o -name "ps4_hero_build_latest.zip" -o -name "ps4_hero_build_v*.zip" \) 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "$CAND" ] && [ -f "$CAND" ]; then
+                NEWEST_ZIP="$CAND"
+                break
             fi
         fi
-    fi
+    done
 
-    if [ "$SHOULD_EXTRACT" -eq 1 ]; then
+    if [ -n "$NEWEST_ZIP" ] && [ -f "$NEWEST_ZIP" ]; then
         echo "=================================================================="
-        echo ">>> AUTO-PULL: Found newer source zip archive in Downloads:"
-        echo "    $NEWEST_ZIP"
-        echo ">>> Synchronizing & extracting fresh v1.22+ source files..."
+        echo ">>> Unpacking source archive: $NEWEST_ZIP"
         echo "=================================================================="
         unzip -q -o "$NEWEST_ZIP" -d "$SCRIPT_DIR"
-        chmod +x "$SCRIPT_DIR"/*.sh 2>/dev/null || true
-        # Clean stale build cache so old objects are not re-linked
+        chmod +x "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.py 2>/dev/null || true
         rm -rf "$SCRIPT_DIR/build/pkg_root" "$SCRIPT_DIR/build/ps4_main.o" "$SCRIPT_DIR/build/hero.elf" 2>/dev/null || true
-        echo ">>> Successfully updated working directory from $(basename "$NEWEST_ZIP")!"
     fi
 fi
 
 # ==============================================================================
-# AUTOMATIC BUILD VERSION MANAGEMENT (Starts at 1.22 and bumps every build!)
+# AUTOMATIC BUILD VERSION MANAGEMENT (v1.36+)
 # ==============================================================================
 VERSION_FILE="$SCRIPT_DIR/.build_version"
-DEFAULT_START_VER="1.22"
+DEFAULT_START_VER="1.63"
 
 if [ ! -f "$VERSION_FILE" ]; then
     echo "$DEFAULT_START_VER" > "$VERSION_FILE"
 fi
 
 BUILD_VER="$(cat "$VERSION_FILE" | tr -d '[:space:]')"
-# Ensure version is at least 1.22
-if awk "BEGIN {exit !($BUILD_VER < 1.22)}"; then
-    BUILD_VER="1.22"
+if [ -z "$BUILD_VER" ]; then
+    BUILD_VER="1.63"
     echo "$BUILD_VER" > "$VERSION_FILE"
 fi
 
-# Format 5-char SFO version string (e.g., 1.22 -> 01.22)
-BUILD_VER_SFO="$(awk -v v="$BUILD_VER" 'BEGIN { printf "%05.2f", v }')"
+# Format 5-char Sony Orbis SFO version string (e.g., 1.36 -> 01.36)
+BUILD_VER_SFO="$(python3 -c '
+import sys, re
+v = sys.argv[1]
+nums = re.findall(r"\d+", v)
+if len(nums) >= 3:
+    print(f"{int(nums[0]):02d}.{int(nums[1])}{int(nums[2])}"[:5])
+elif len(nums) == 2:
+    print(f"{int(nums[0]):02d}.{int(nums[1]):02d}"[:5])
+else:
+    print("01.36")
+' "$BUILD_VER")"
+
 PKG_FILENAME="hero_v${BUILD_VER}.pkg"
-NEXT_BUILD_VER="$(awk -v v="$BUILD_VER" 'BEGIN { printf "%.2f", v + 0.01 }')"
+NEXT_BUILD_VER="$(python3 -c '
+import sys, re
+v = sys.argv[1]
+nums = re.findall(r"\d+", v)
+if len(nums) >= 3:
+    print(f"{nums[0]}.{nums[1]}.{int(nums[2])+1}")
+elif len(nums) == 2:
+    print(f"{nums[0]}.{int(nums[1])+1:02d}")
+else:
+    print("1.37")
+' "$BUILD_VER")"
 
 echo "=================================================================="
 echo "=== PS4 Clone Hero PKG Builder — BUILD v${BUILD_VER} (${PKG_FILENAME}) ==="
@@ -134,7 +132,7 @@ for tool in clang clang++ ld.lld; do
     fi
 done
 
-echo "=== [2/7] Fetching Native Audio Decoders (libopus 1.4, stb_vorbis, dr_mp3, dr_flac, dr_wav) & stb_image ==="
+echo "=== [2/7] Fetching Native Audio/Video Decoders (libopus 1.4, OpenH264 2.4.1, stb_vorbis, dr_libs), BearSSL 0.6 & stb_image ==="
 if [ ! -s "$SCRIPT_DIR/stb_vorbis.c" ]; then
     curl -fsSL "https://raw.githubusercontent.com/nothings/stb/master/stb_vorbis.c" -o "$SCRIPT_DIR/stb_vorbis.c"
 fi
@@ -165,13 +163,101 @@ if [ -f "$SCRIPT_DIR/opus-1.4/celt/arch.h" ]; then
     sed -i 's/#error Cannot build libopus with -ffast-math/\/* bypassed *\/ \/\/ #error/g' "$SCRIPT_DIR/opus-1.4/celt/arch.h" || true
 fi
 
+if [ ! -d "$SCRIPT_DIR/bearssl-0.6" ]; then
+    echo "Downloading BearSSL 0.6 source for native PS4 TLS 1.2 client..."
+    curl -fsSL "https://bearssl.org/bearssl-0.6.tar.gz" -o "$SCRIPT_DIR/bearssl-0.6.tar.gz"
+    tar -xzf "$SCRIPT_DIR/bearssl-0.6.tar.gz" -C "$SCRIPT_DIR"
+    rm -f "$SCRIPT_DIR/bearssl-0.6.tar.gz"
+fi
+# Bypass compiler intrinsics header check in BearSSL inner.h for freestanding OpenOrbis sysroot
+if [ -f "$SCRIPT_DIR/bearssl-0.6/src/inner.h" ]; then
+    sed -i 's/#if BR_ENABLE_INTRINSICS/#if 0/g' "$SCRIPT_DIR/bearssl-0.6/src/inner.h" || true
+fi
+
+if [ ! -d "$SCRIPT_DIR/openh264-2.4.1" ]; then
+    echo "Downloading Cisco OpenH264 2.4.1 source for native PS4 H.264 MP4 video decoding..."
+    curl -fsSL "https://github.com/cisco/openh264/archive/refs/tags/v2.4.1.tar.gz" -o "$SCRIPT_DIR/openh264-2.4.1.tar.gz"
+    tar -xzf "$SCRIPT_DIR/openh264-2.4.1.tar.gz" -C "$SCRIPT_DIR"
+    rm -f "$SCRIPT_DIR/openh264-2.4.1.tar.gz"
+fi
+# Patch OpenH264 WelsThreadLib / WelsThread / wels_decoder_thread for OpenOrbis / FreeBSD 12 POSIX pthreads compatibility
+if [ -f "$SCRIPT_DIR/openh264-2.4.1/codec/common/inc/WelsThreadLib.h" ]; then
+    sed -i 's/#include <semaphore.h>/\/\/ #include <semaphore.h>/g' "$SCRIPT_DIR/openh264-2.4.1/codec/common/inc/WelsThreadLib.h" || true
+    if ! grep -q "sceKernelUsleep" "$SCRIPT_DIR/openh264-2.4.1/codec/common/inc/WelsThreadLib.h"; then
+        sed -i 's/#include <unistd.h>/#include <unistd.h>\nint sceKernelUsleep(unsigned int);/g' "$SCRIPT_DIR/openh264-2.4.1/codec/common/inc/WelsThreadLib.h" || true
+    fi
+    sed -i 's/#ifdef __APPLE__/#if 1/g' "$SCRIPT_DIR/openh264-2.4.1/codec/common/inc/WelsThreadLib.h" || true
+fi
+if [ -f "$SCRIPT_DIR/openh264-2.4.1/codec/common/src/WelsThreadLib.cpp" ]; then
+    sed -i 's/#include <sys\/sysctl.h>/\/\/ #include <sys\/sysctl.h>/g' "$SCRIPT_DIR/openh264-2.4.1/codec/common/src/WelsThreadLib.cpp" || true
+    sed -i 's/#ifdef __APPLE__/#if 1/g' "$SCRIPT_DIR/openh264-2.4.1/codec/common/src/WelsThreadLib.cpp" || true
+    sed -i 's/#if defined(__APPLE__)/#if 1/g' "$SCRIPT_DIR/openh264-2.4.1/codec/common/src/WelsThreadLib.cpp" || true
+    sed -i 's/#if !defined(__ANDROID__) && !defined(__Fuchsia__)/#if 0/g' "$SCRIPT_DIR/openh264-2.4.1/codec/common/src/WelsThreadLib.cpp" || true
+    sed -i 's/sysctlbyname (HW_NCPU_NAME, &pInfo->ProcessorCount, &len, NULL, 0) == -1/1/g' "$SCRIPT_DIR/openh264-2.4.1/codec/common/src/WelsThreadLib.cpp" || true
+    sed -i 's/\busleep\b/sceKernelUsleep/g' "$SCRIPT_DIR/openh264-2.4.1/codec/common/src/WelsThreadLib.cpp" || true
+fi
+if [ -f "$SCRIPT_DIR/openh264-2.4.1/codec/common/src/WelsThread.cpp" ]; then
+    sed -i 's/#ifndef __APPLE__/#if 0/g' "$SCRIPT_DIR/openh264-2.4.1/codec/common/src/WelsThread.cpp" || true
+fi
+if [ -f "$SCRIPT_DIR/openh264-2.4.1/codec/decoder/core/src/wels_decoder_thread.cpp" ]; then
+    sed -i 's/#if defined(__APPLE__)/#if 1/g' "$SCRIPT_DIR/openh264-2.4.1/codec/decoder/core/src/wels_decoder_thread.cpp" || true
+    sed -i 's/#ifdef __APPLE__/#if 1/g' "$SCRIPT_DIR/openh264-2.4.1/codec/decoder/core/src/wels_decoder_thread.cpp" || true
+fi
+# Patch OpenH264 welsDecoderExt.cpp so 4K B-frame streams use monotonic uiOutYuvTimeStamp POC without 1-packet shift or wrap-around shake
+if [ -f "$SCRIPT_DIR/openh264-2.4.1/codec/decoder/plus/src/welsDecoderExt.cpp" ]; then
+    python3 - "$SCRIPT_DIR/openh264-2.4.1/codec/decoder/plus/src/welsDecoderExt.cpp" << 'PYEOF'
+import sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8", errors="ignore") as f:
+    txt = f.read()
+
+# Upgrade any v1.56 uiInBsTimeStamp patch to v1.58 uiOutYuvTimeStamp
+old_v156 = """        if (pDstInfo->uiInBsTimeStamp > 0) {
+          pDecContext->pSliceHeader->iPicOrderCntLsb = (int32_t)pDstInfo->uiInBsTimeStamp;
+          pDecContext->iSeqNum = 1;
+        }
+        if (pDecContext->pSliceHeader->eSliceType == B_SLICE) {
+          m_sReoderingStatus.bHasBSlice = true;
+        }"""
+if old_v156 in txt:
+    txt = txt.replace(old_v156, "")
+
+if "pDstInfo->uiOutYuvTimeStamp" not in txt:
+    txt = txt.replace(
+        "&& m_sReoderingStatus.iMinPOC - m_sReoderingStatus.iLastWrittenPOC <= 1)",
+        "&& m_sReoderingStatus.iMinPOC - m_sReoderingStatus.iLastWrittenPOC <= 2)"
+    )
+    txt = txt.replace(
+        "if (uiDecodingTimeStamp > 0) {",
+        "if (firstValidIdx >= 0) {"
+    )
+    target = "if (!m_bIsBaseline) {\n      if (pDstInfo->iBufferStatus == 1) {"
+    replacement = """if (!m_bIsBaseline) {
+      if (pDstInfo->iBufferStatus == 1) {
+        uint64_t __mlwPoc = (pDstInfo->uiOutYuvTimeStamp > 0) ? pDstInfo->uiOutYuvTimeStamp : pDstInfo->uiInBsTimeStamp;
+        if (__mlwPoc > 0) {
+          pDecContext->pSliceHeader->iPicOrderCntLsb = (int32_t)__mlwPoc;
+          pDecContext->iSeqNum = 1;
+        }
+        if (pDecContext->pSliceHeader->eSliceType == B_SLICE) {
+          m_sReoderingStatus.bHasBSlice = true;
+        }"""
+    if target in txt:
+        txt = txt.replace(target, replacement, 1)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(txt)
+PYEOF
+fi
+
 
 BUILD_DIR="$SCRIPT_DIR/build"
 PKG_ROOT="$BUILD_DIR/pkg_root"
 OPUS_OBJ_DIR="$BUILD_DIR/opus_objs"
+BEARSSL_OBJ_DIR="$BUILD_DIR/bearssl_objs"
+OPENH264_OBJ_DIR="$BUILD_DIR/openh264_objs"
 
-# Keep cached opus_objs across builds so libopus only compiles once!
-mkdir -p "$BUILD_DIR" "$OPUS_OBJ_DIR"
+# Keep cached opus_objs, bearssl_objs, and openh264_objs across builds so they only compile once!
+mkdir -p "$BUILD_DIR" "$OPUS_OBJ_DIR" "$BEARSSL_OBJ_DIR" "$OPENH264_OBJ_DIR"
 rm -rf "$PKG_ROOT"
 mkdir -p "$PKG_ROOT/sce_sys" "$PKG_ROOT/assets/song" "$PKG_ROOT/assets/highways"
 
@@ -179,7 +265,7 @@ if [ -d "$SCRIPT_DIR/highways" ]; then
     cp -f "$SCRIPT_DIR/highways/"* "$PKG_ROOT/assets/highways/" 2>/dev/null || true
 fi
 
-echo "=== [3/7] Compiling Native Decoders (libopus + stb_vorbis + dr_libs) & ps4_main.cpp (Build v${BUILD_VER}) ==="
+echo "=== [3/7] Compiling Native Decoders (libopus + OpenH264 + BearSSL + stb_vorbis + dr_libs) & ps4_main.cpp (Build v${BUILD_VER}) ==="
 OPUS_SRC="$SCRIPT_DIR/opus-1.4"
 OPUS_INCLUDES="-I$OPUS_SRC/include -I$OPUS_SRC/celt -I$OPUS_SRC/silk -I$OPUS_SRC/silk/float -I$OPUS_SRC/src"
 OPUS_CFLAGS="--target=x86_64-pc-freebsd12-elf -fPIC -O3 -msse4.1 -fno-fast-math -fno-finite-math-only -DFLOAT_APPROX -fno-strict-aliasing -w -DOPUS_BUILD -DVAR_ARRAYS -DHAVE_LRINTF -DHAVE_LRINT -isysroot $OO_PS4_TOOLCHAIN -isystem $OO_PS4_TOOLCHAIN/include $OPUS_INCLUDES"
@@ -206,6 +292,63 @@ fi
 # Always strip any standalone demo/test object files (which define main()) from cached opus_objs
 rm -f "$OPUS_OBJ_DIR"/*demo*.o "$OPUS_OBJ_DIR"/*compare*.o "$OPUS_OBJ_DIR"/*test*.o "$OPUS_OBJ_DIR"/celt_dump_modes.c.o 2>/dev/null || true
 
+# Compile BearSSL 0.6 objects if not already cached
+BEARSSL_SRC="$SCRIPT_DIR/bearssl-0.6"
+BEARSSL_CFLAGS="--target=x86_64-pc-freebsd12-elf -fPIC -O2 -w -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0 -DBR_POWER8=0 -DBR_USE_URANDOM=0 -DBR_USE_WIN32_RAND=0 -DBR_USE_WIN32_TIME=0 -DBR_64=1 -DBR_INT128=1 -DBR_LE_UNALIGNED=1 -isysroot $OO_PS4_TOOLCHAIN -isystem $OO_PS4_TOOLCHAIN/include -I$BEARSSL_SRC/inc -I$BEARSSL_SRC/src"
+
+if [ ! -f "$BEARSSL_OBJ_DIR/.bearssl_built_ok" ]; then
+    rm -f "$BEARSSL_OBJ_DIR"/*.o 2>/dev/null || true
+    echo "  -> Compiling BearSSL 0.6 TLS 1.2 client for PS4 x86_64 (cached after first build)..."
+    BSSL_JOBS=0
+    for f in "$BEARSSL_SRC"/src/*/*.c; do
+        [ -f "$f" ] || continue
+        src_rel="${f#$BEARSSL_SRC/src/}"
+        obj_name="$(echo "$src_rel" | tr '/' '_').o"
+        clang $BEARSSL_CFLAGS -c "$f" -o "$BEARSSL_OBJ_DIR/$obj_name" &
+        BSSL_JOBS=$((BSSL_JOBS + 1))
+        if [ "$BSSL_JOBS" -ge 8 ]; then
+            wait
+            BSSL_JOBS=0
+        fi
+    done
+    wait
+    touch "$BEARSSL_OBJ_DIR/.bearssl_built_ok"
+fi
+
+# Compile Cisco OpenH264 2.4.1 H.264 decoder objects if not already cached
+OPENH264_SRC="$SCRIPT_DIR/openh264-2.4.1"
+OPENH264_CXXFLAGS="--target=x86_64-pc-freebsd12-elf -std=c++17 -fPIC -O3 -msse4.1 -ffast-math -fno-exceptions -fno-rtti -w -isysroot $OO_PS4_TOOLCHAIN -isystem $OO_PS4_TOOLCHAIN/include/c++/v1 -isystem $OO_PS4_TOOLCHAIN/include -I$OPENH264_SRC/codec/api/wels -I$OPENH264_SRC/codec/common/inc -I$OPENH264_SRC/codec/decoder/core/inc -I$OPENH264_SRC/codec/decoder/plus/inc"
+
+if [ ! -f "$OPENH264_OBJ_DIR/.openh264_built_ok_v4" ] || [ ! -f "$OPENH264_OBJ_DIR/codec_common_src_WelsThreadLib.cpp.o" ] || [ ! -f "$OPENH264_OBJ_DIR/codec_common_src_WelsThread.cpp.o" ] || [ ! -f "$OPENH264_OBJ_DIR/codec_decoder_core_src_wels_decoder_thread.cpp.o" ]; then
+    rm -f "$OPENH264_OBJ_DIR/.openh264_built_ok" "$OPENH264_OBJ_DIR/.openh264_built_ok_v2" "$OPENH264_OBJ_DIR/.openh264_built_ok_v3" "$OPENH264_OBJ_DIR/.openh264_built_ok_v4" "$OPENH264_OBJ_DIR/codec_decoder_plus_src_welsDecoderExt.cpp.o" 2>/dev/null || true
+    echo "  -> Compiling Cisco OpenH264 2.4.1 H.264 video decoder for PS4 x86_64 (cached after first build)..."
+    OH264_JOBS=0
+    for f in "$OPENH264_SRC"/codec/common/src/*.cpp "$OPENH264_SRC"/codec/decoder/core/src/*.cpp "$OPENH264_SRC"/codec/decoder/plus/src/welsDecoderExt.cpp; do
+        [ -f "$f" ] || continue
+        src_rel="${f#$OPENH264_SRC/}"
+        obj_name="$(echo "$src_rel" | tr '/' '_').o"
+        if [ ! -f "$OPENH264_OBJ_DIR/$obj_name" ]; then
+            clang++ $OPENH264_CXXFLAGS -c "$f" -o "$OPENH264_OBJ_DIR/$obj_name" &
+            OH264_JOBS=$((OH264_JOBS + 1))
+            if [ "$OH264_JOBS" -ge 8 ]; then
+                wait
+                OH264_JOBS=0
+            fi
+        fi
+    done
+    wait
+    for f in "$OPENH264_SRC"/codec/common/src/*.cpp "$OPENH264_SRC"/codec/decoder/core/src/*.cpp "$OPENH264_SRC"/codec/decoder/plus/src/welsDecoderExt.cpp; do
+        [ -f "$f" ] || continue
+        src_rel="${f#$OPENH264_SRC/}"
+        obj_name="$(echo "$src_rel" | tr '/' '_').o"
+        if [ ! -f "$OPENH264_OBJ_DIR/$obj_name" ]; then
+            echo "ERROR: OpenH264 object failed to compile: $obj_name"
+            exit 1
+        fi
+    done
+    touch "$OPENH264_OBJ_DIR/.openh264_built_ok_v4"
+fi
+
 clang --target=x86_64-pc-freebsd12-elf -fPIC -O3 -msse4.1 -ffast-math -w \
     -isysroot "$OO_PS4_TOOLCHAIN" \
     -isystem "$OO_PS4_TOOLCHAIN/include" \
@@ -216,14 +359,22 @@ rm -f "$BUILD_DIR/ps4_main.o" "$BUILD_DIR/hero.elf" "$BUILD_DIR/hero.oelf"
 clang++ --target=x86_64-pc-freebsd12-elf -std=c++17 -fPIC -O3 -msse4.1 -ffast-math -fno-exceptions -fno-rtti \
     -DBUILD_VERSION_STR="\"v${BUILD_VER}\"" \
     -DBUILD_FULL_STR="\"BUILD v${BUILD_VER}\"" \
+    -DHAVE_BEARSSL=1 \
+    -DHAVE_OPENH264=1 \
     -isysroot "$OO_PS4_TOOLCHAIN" \
     -isystem "$OO_PS4_TOOLCHAIN/include/c++/v1" \
     -isystem "$OO_PS4_TOOLCHAIN/include" \
     -I"$OPUS_SRC/include" \
+    -I"$BEARSSL_SRC/inc" \
+    -I"$OPENH264_SRC/codec/api/wels" \
     -I"$SCRIPT_DIR" \
     -c "$SCRIPT_DIR/ps4_main.cpp" -o "$BUILD_DIR/ps4_main.o"
 
 echo "=== [4/7] Linking Orbis ELF & Generating eboot.bin ==="
+EXTRA_NET_LIB=""
+if [ -f "$OO_PS4_TOOLCHAIN/lib/libSceNet.a" ] || [ -f "$OO_PS4_TOOLCHAIN/lib/libSceNet_stub.a" ] || [ -f "$OO_PS4_TOOLCHAIN/lib/libSceNet.so" ]; then
+    EXTRA_NET_LIB="-lSceNet"
+fi
 ld.lld -m elf_x86_64 -pie --script "$OO_PS4_TOOLCHAIN/link.x" --eh-frame-hdr \
     -o "$BUILD_DIR/hero.elf" \
     -L"$OO_PS4_TOOLCHAIN/lib" \
@@ -231,7 +382,9 @@ ld.lld -m elf_x86_64 -pie --script "$OO_PS4_TOOLCHAIN/link.x" --eh-frame-hdr \
     "$BUILD_DIR/ps4_main.o" \
     "$BUILD_DIR/stb_vorbis.o" \
     "$OPUS_OBJ_DIR/"*.o \
-    -lc++ -lc -lkernel -lSceVideoOut -lSceAudioOut -lScePad -lSceUserService -lSceSystemService
+    "$BEARSSL_OBJ_DIR/"*.o \
+    "$OPENH264_OBJ_DIR/"*.o \
+    -lc++ -lc -lkernel -lSceVideoOut -lSceAudioOut -lScePad -lSceUserService -lSceSystemService $EXTRA_NET_LIB
 
 CREATE_FSELF="$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
 [ ! -x "$CREATE_FSELF" ] && CREATE_FSELF="$(command -v create-fself)"
@@ -283,6 +436,11 @@ fi
 if [ -f "$SCRIPT_DIR/pic1.png" ]; then
     cp -f "$SCRIPT_DIR/pic1.png" "$PKG_ROOT/sce_sys/pic1.png"
     echo "  [+] Staged custom pic1.png ($(ls -lh "$SCRIPT_DIR/pic1.png" | awk '{print $5}'))"
+fi
+if [ -f "$SCRIPT_DIR/cheer.pcm" ]; then
+    mkdir -p "$PKG_ROOT/assets/audio"
+    cp -f "$SCRIPT_DIR/cheer.pcm" "$PKG_ROOT/assets/audio/cheer.pcm"
+    echo "  [+] Staged custom crowd cheer audio ($(ls -lh "$SCRIPT_DIR/cheer.pcm" | awk '{print $5}'))"
 fi
 
 python3 - "$PKG_ROOT" << 'EOF_PNG'
@@ -416,6 +574,21 @@ for root, _, filenames in os.walk(pkg_root):
         rel = os.path.relpath(full, pkg_root).replace("\\", "/")
         files_xml.append(f'    <file targ_path="{rel}" orig_path="{full}"/>')
 
+def build_dirs_xml(dir_path, indent=4):
+    subdirs = sorted([d for d in os.listdir(dir_path) if os.path.isdir(os.path.join(dir_path, d))])
+    lines = []
+    pad = " " * indent
+    for d in subdirs:
+        subpath = os.path.join(dir_path, d)
+        sub_xml = build_dirs_xml(subpath, indent + 2)
+        if sub_xml:
+            lines.append(pad + f'<dir targ_name="{d}">\n{sub_xml}\n{pad}</dir>')
+        else:
+            lines.append(pad + f'<dir targ_name="{d}"/>')
+    return "\n".join(lines)
+
+dirs_xml = build_dirs_xml(pkg_root, 4)
+
 gp4 = f'''<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <psproject fmt="gp4" version="1000">
   <volume>
@@ -436,12 +609,7 @@ gp4 = f'''<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 {chr(10).join(files_xml)}
   </files>
   <rootdir>
-    <dir targ_name="sce_sys"/>
-    <dir targ_name="sce_module"/>
-    <dir targ_name="assets">
-      <dir targ_name="song"/>
-      <dir targ_name="highways"/>
-    </dir>
+{dirs_xml}
   </rootdir>
 </psproject>
 '''
@@ -467,13 +635,15 @@ if [ -f "$SCRIPT_DIR/IV0000-BREW00100_00-GUITARHERO000000.pkg" ]; then
     cp -f "$SCRIPT_DIR/$PKG_FILENAME" "$SCRIPT_DIR/hero.pkg"
 fi
 
-# Bump .build_version for the next build!
-echo "$NEXT_BUILD_VER" > "$VERSION_FILE"
+# Keep version locked to current build version (pass --bump or BUMP=1 to increment)
+if [ "${BUMP:-0}" = "1" ] || [ "${1:-}" = "--bump" ]; then
+    echo "$NEXT_BUILD_VER" > "$VERSION_FILE"
+    echo "         Next build will bump to: v${NEXT_BUILD_VER}"
+fi
 
 echo "=================================================================="
 echo "SUCCESS! Created Versioned PS4 PKG: $SCRIPT_DIR/$PKG_FILENAME"
 echo "         (Also copied to:           $SCRIPT_DIR/hero.pkg)"
-echo "         Next build will auto-bump to: v${NEXT_BUILD_VER}"
 ls -lh "$SCRIPT_DIR/$PKG_FILENAME"
 echo "=================================================================="
 echo "1. Install $PKG_FILENAME on your PS4 via GoldHEN Debug Settings -> Package Installer."

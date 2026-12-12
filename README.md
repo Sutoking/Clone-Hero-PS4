@@ -5,6 +5,7 @@
 [![Language](https://img.shields.io/badge/Language-C%2B%2B17%20%2F%20Orbis%20OS-00599C?logo=cplusplus&logoColor=white)](https://github.com/rieuxmin/Clone-Hero-PS4)
 [![Performance](https://img.shields.io/badge/Performance-1080p60%20Locked-22c55e)](https://github.com/rieuxmin/Clone-Hero-PS4)
 [![Audio](https://img.shields.io/badge/Audio-libopus%201.4%20%7C%20stb__vorbis%20%7C%20dr__libs-f59e0b)](https://github.com/rieuxmin/Clone-Hero-PS4)
+[![Bridge](https://img.shields.io/badge/Song%20Store-Geomitron%20Bridge%20%2F%20enchor.us%20.sng-06b6d4)](https://github.com/Geomitron/Bridge)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
 Native PlayStation 4 homebrew port of the **Clone Hero / Guitar Hero** rhythm engine built from the ground up for jailbroken PS4 consoles.
@@ -15,16 +16,17 @@ Created and maintained by **[rieuxmin](https://github.com/rieuxmin)**.
 
 ## Table of Contents
 1. [Hardware and Testing Notice](#hardware-and-testing-notice)
-2. [Project Overview](#project-overview)
-3. [Installing Songs via FTP](#installing-songs-via-ftp)
-4. [Generating Background MP4 Videos](#generating-background-mp4-videos)
-5. [Controller and USB Guitar Setup](#controller-and-usb-guitar-setup)
-6. [Detailed File Breakdown](#detailed-file-breakdown)
-7. [Bundled Highway Skins](#bundled-highway-skins)
-8. [Architecture and Technical Highlights](#architecture-and-technical-highlights)
-9. [Building from Source](#building-from-source)
-10. [Publishing Releases to GitHub](#publishing-releases-to-github)
-11. [License](#license)
+2. [Project Overview (Build v1.30 / 1.3.0)](#project-overview-build-v130--130)
+3. [In-Game Bridge Song Store (enchor.us .sng Downloader)](#in-game-bridge-song-store-enchorus-sng-downloader)
+4. [Installing Songs via FTP](#installing-songs-via-ftp)
+5. [Real 60 FPS Space & Galaxy Background MP4 Videos](#real-60-fps-space--galaxy-background-mp4-videos)
+6. [Controller and USB Guitar Setup](#controller-and-usb-guitar-setup)
+7. [Detailed File Breakdown](#detailed-file-breakdown)
+8. [Bundled Highway Skins](#bundled-highway-skins)
+9. [Architecture and Technical Highlights](#architecture-and-technical-highlights)
+10. [Building from Source](#building-from-source)
+11. [Publishing Releases to GitHub](#publishing-releases-to-github)
+12. [License](#license)
 
 ---
 
@@ -36,21 +38,51 @@ Created and maintained by **[rieuxmin](https://github.com/rieuxmin)**.
 
 ---
 
-## Project Overview
+## Project Overview (Build v1.51 / 1.5.1)
 
 Clone Hero PS4 is a standalone native C++17 game engine that renders directly to the PS4 display hardware without emulators or heavy runtime wrappers. It delivers:
 
 * **True 1080p 60 FPS Locked Output** with double-buffered hardware scanout via `libSceVideoOut`.
 * **Zero-Stall Audio Playback**: Entire audio files are buffered in unified GDDR5 RAM, eliminating 5,400 RPM mechanical HDD and USB 2.0 latency skips.
-* **Native Multi-Stem Audio**: Supports `.opus`, `.ogg`, `.mp3`, `.flac`, and `.wav` with real-time guitar stem muting on misses.
-* **Authentic Guitar Hero 3 Mechanics**: Physical synthesis of tube-overdriven miss flubs, HOPO transitions, 4x combo multipliers, animated odometer, and star power lightning overdrive.
-* **MP4 Video Backgrounds**: Play high-definition concert and music videos behind transparent highways.
+* **Native Multi-Stem Audio**: Supports `.opus`, `.ogg`, `.mp3`, `.flac`, and `.wav` (16/24/32-bit PCM & IEEE Float) with real-time guitar stem muting on misses, 650ms auto-bounce recovery, and 180ms early-release grace on extended sustain notes.
+* **What's New in Build v1.51**:
+  * **Netflix / Stremio / Hulu Style 4x3 App-Tile Song Browser + Settings Toggle**: Added a streaming-style 4x3 App-Tile Grid Song Browser with a 24-slot 136x136 Album Cover RAM LRU cache (plus color-keyed procedural album covers), top Spotlight Hero Banner, and compact high-contrast tiles displaying Album Cover, Song Title, Artist, File Type (`OPUS`, `OGG`, `MP3`, `FLAC`, `WAV`), Song Length (`MM:SS`), 5-Pointed 3D Gold Stars, and Difficulty Note Counts. Toggle anytime between **App Icon Tiles** and **Original Classic Wheel List** in **Settings -> 3. Gameplay -> 4. Song Browser Layout Style** or via `[OPTIONS]` in the Song Browser.
+  * **Backbar-Free 360-Degree Outlined HD Lyrics**: Removed the lyrics background bar completely and upgraded `drawScaledLyricWordHD` with a 360-degree 8-neighborhood dark obsidian contour outline, drop shadow, and specular face gradient so lyrics remain crisp and 100% readable over any background video without clipping out of a container.
+  * **High-Detail 3D Fret Receptors & Popped-Up Turrets**: Upgraded `drawCloneHeroReceptor` with machined string-entry bracket bevels, 12-flute radial turbine micro-grooves on unpressed domes, and true 3D elliptical cylinder projection (`frontArch`) on popped-up held pistons (featuring a lower colored base skirt, dark machined piston seams, bright white cylindrical middle band, sloped glossy colored upper cone with dual specular lobes, and raised 3D white plunger cap).
+  * **High-Detail Green & Blue Side Highway Meters + 10-Facet 3D 5-Pointed Stars**: Upgraded the left Green Rock Meter (10 segmented LED chambers + brushed-chrome end-caps) and right Blue Star Power Tube (6 convex crystal bulbs + incandescent plasma core + chrome end-caps), and upgraded all 5-pointed star emblems (`drawGoldStarEmblem` & `drawSmallStarAA`) with 10-sector 3D split-facet pentagram ridge lighting and dark outer bevel outlines.
+
+---
+
+## In-Game Song Stores (Bridge & Rhythmverse)
+
+Clone Hero PS4 v1.49 integrates native BearSSL HTTPS song stores directly on the console:
+
+### 1. Direct In-Game PS4 Bridge Store (`STATE_BRIDGE_STORE` — No PC Script Required!)
+1. On your PS4, select **BRIDGE SONG STORE** from the Title Screen (in Song Browser, press **Touchpad** or **R2** to cycle sorting modes including Recently Downloaded).
+2. The game connects **directly to the Chorus Encore API** (`https://api.enchor.us/search` and `https://files.enchor.us/`) over your home internet connection — **no PC companion script or relay server is required**!
+3. Press **Square** to open the **PlayStation On-Screen Virtual Keyboard** to search for any song, artist, album, or charter directly on the console.
+4. Press **Triangle** to cycle quick search presets (`Metallica`, `DragonForce`, `Muse`, `System of a Down`, `Avenged Sevenfold`, `Slipknot`, etc.).
+5. Use **D-Pad Up/Down** to navigate charts with 6-dot colored difficulty meters (`● ● ● ● ○ ○`), album art vinyl disc preview, and full charter metadata.
+6. Press **Cross (X)** to download and unpack the `.sng` archive in the background directly into `/data/GH/<Artist - Song>/` with live progress percentage.
+
+### 2. Rhythmverse Multi-Instrument Store (`STATE_RHYTHMVERSE_STORE`)
+1. Select **RHYTHMVERSE STORE** from the Title Screen to browse and search full-band charts (`Guitar`, `Bass`, `Drums`, `Keys`, `Vocals`).
+2. Press **Cross (X)** to resolve and unpack the full `.sng` multi-stem audio package (`.opus` / `.ogg` stems + `notes.chart` / `notes.mid`) directly into `/data/GH/`.
+
+### 3. Custom & User-Installed Background MP4 Videos
+1. User-installed backgrounds work seamlessly from `/data/GH/backgrounds/` and `/data/GH_backgrounds/`.
+2. Transfer any 1080p/720p H.264 `.mp4` video files to your PS4 via FTP.
+3. Open **SETTINGS & CALIBRATION -> 4. Background MP4 Selector & Viewer** (`[SQUARE]`) to preview, test, cycle, or manage videos on-console.
+4. Auto-Randomize and Song-Specific MP4 priority modes ensure your custom video loops take immediate effect.
+
+### 4. Direct SNGPKG v1 Auto-Unpacker (USB & Storage)
+If you download `.sng` files using the desktop Bridge app (`https://github.com/Geomitron/Bridge`), you can copy raw `.sng` files directly into `/data/GH/` or `/mnt/usb0/GH/`. Clone Hero PS4's native C++17 `SNGPKG` v1 parser (`bridge_store.h`) automatically decrypts the XOR payload and extracts `notes.chart` / `notes.mid`, `song.ini`, and all `.opus` audio stems into `/data/GH/<Song>/` on startup or when pressing **Options**.
 
 ---
 
 ## Installing Songs via FTP
 
-Songs can be transferred wirelessly over your local home network using the PS4's built-in GoldHEN FTP server:
+Songs can also be transferred wirelessly over your local home network using the PS4's built-in GoldHEN FTP server:
 
 ### 1. Enable FTP on your PS4
 1. Turn on your PS4 and ensure GoldHEN is loaded.
@@ -58,93 +90,47 @@ Songs can be transferred wirelessly over your local home network using the PS4's
 3. Enable **FTP Server** (default port is `2121`).
 4. Note your PS4's Local IP address by checking **Settings > Network > View Connection Status** (e.g. `192.168.1.145`).
 
-### 2. Prepare Song Folders
-Every song folder on your computer must contain:
-* `notes.chart` (or `notes.mid`)
-* `song.ini` (song title, artist, charter, delay offset)
-* Audio file: `song.opus`, `song.ogg`, `song.mp3`, or multi-stem files (`guitar.opus`, `drums.opus`, `song.opus`, etc.)
-* *(Optional)* `album.png` (512x512 album cover art displayed in song select)
-* *(Optional)* `video.mp4` (custom background concert video for this specific song)
-
-### 3. Transfer the Songs
-
-#### Method A: Using the Automated Script
+### 2. Transfer the Songs
 From your Linux or WSL2 terminal, run:
 ```bash
 ./upload_songs_to_ps4.sh 192.168.1.145 /path/to/my_songs
 ```
-
-#### Method B: Using FileZilla or WinSCP (GUI)
-1. Open FileZilla or WinSCP.
-2. **Host**: Enter your PS4 IP (e.g. `192.168.1.145`).
-3. **Port**: `2121`.
-4. **Logon Type**: `Anonymous` (no password needed).
-5. Navigate on the PS4 remote side to: `/data/GH/` (create the folder if it does not exist).
-6. Drag and drop your song folders into `/data/GH/`.
-
-### 4. Scan in Game
-Launch Clone Hero on your PS4. On the Tracklist screen, press **TRIANGLE** to rescan the library. Your songs will appear immediately.
+Or use FileZilla / WinSCP (`Host`: PS4 IP, `Port`: `2121`, `Anonymous` login) and drag song folders or `.sng` files into `/data/GH/`.
 
 ---
 
-## Generating Background MP4 Videos
+## Real 60 FPS Space & Galaxy Background MP4 Videos
 
-Clone Hero PS4 features hardware MP4 background video playback. You can have a single universal pool of videos or individual music videos for each song.
+Clone Hero PS4 v1.42 sources **20 real public-domain astronomical videos** from NASA Goddard Space Flight Center (`images-assets.nasa.gov`) and ESA/Hubble (`cdn.esahubble.org`) and encodes them at **1080p 60 FPS** (`fps=60`) so there is zero 30fps-vs-60fps frame judder against the 60 FPS highway.
 
-### 1. Video Requirements for PS4
-To ensure smooth 60 FPS gameplay without audio or video stutter, videos should be encoded in **H.264 High Profile @ Level 4.1**, 1080p or 720p, 30 or 60 FPS, with audio stripped (or AAC).
+### 1. Downloading the 20 Real 60 FPS NASA/ESA Space MP4s
+Run the included downloader & 60 FPS encoder script:
+```bash
+chmod +x download_space_backgrounds.sh
+./download_space_backgrounds.sh
+```
+This downloads all 20 real NASA/ESA space videos (`space_01_black_hole_accretion_1080p.mp4` through `space_20_ring_nebula_messier57_1080p.mp4`), encodes them at **1920x1080 @ 60 FPS**, and stages them for `/app0/assets/space_backgrounds/` and `/data/GH/space_backgrounds/`.
 
-### 2. Using the Automated Converter Script
-We provide a dedicated batch script `convert_video_backgrounds.sh`:
+### 2. Converting Your Own User MP4 Videos at 60 FPS
+Use `convert_video_backgrounds.sh` to encode your own custom videos at 1920x1080 @ 60 FPS:
 ```bash
 ./convert_video_backgrounds.sh /path/to/input_videos /path/to/output_videos
 ```
-
-### 3. Manual ffmpeg Command
-If you want to convert videos manually using `ffmpeg`, use this command:
-```bash
-ffmpeg -i input_video.mp4 -vf "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2" -c:v libx264 -profile:v high -level:v 4.1 -preset fast -crf 22 -pix_fmt yuv420p -r 30 -an -movflags +faststart video.mp4
-```
-
-Explanation of flags:
-* `-vf scale...pad`: Centers and scales any video cleanly to 1920x1080.
-* `-an`: Strips audio so it does not interfere with the song's audio stems.
-* `-movflags +faststart`: Places the MP4 moov atom at the front of the file for instant streaming on Orbis OS.
-
-### 4. Where to Place the Videos on PS4
-* **Per-Song Video**: Place `video.mp4` directly inside the song's folder (e.g. `/data/GH/Metallica - One/video.mp4`).
-* **Random Background Pool**: Upload videos to `/data/GH/backgrounds/`. The engine will pick random backgrounds from this folder.
-
-### 5. Enabling in Game
-1. In the Main Menu, go to **Settings > Sub-Menu 1 (Theme and Colors)**.
-2. Select **Highway 5: Transparent** so the background video is fully visible behind the note gems.
-3. Ensure **Menu Background Video** is set to **ON**.
+Upload your custom converted `.mp4` files via FTP to `/data/GH_backgrounds/` on your PS4 (managed directly via Settings -> Background MP4 Selector & Viewer).
 
 ---
 
 ## Controller and USB Guitar Setup
 
-Press **OPTIONS** on the main menu or navigate to **Settings > Sub-Menu 4 (Controls)**:
-
-### Preset 0: Standard DualShock 4 (Tested and Verified)
-* **Green (Lane 1)**: `Cross (X)`
-* **Red (Lane 2)**: `Circle (O)`
-* **Yellow (Lane 3)**: `Triangle (Δ)`
-* **Blue (Lane 4)**: `Square (□)`
-* **Orange (Lane 5)**: `R1` (or `L1`)
-* **Strum**: `D-Pad Up` / `D-Pad Down` (or enable Tap Mode in Settings for no-strum gamepad play)
-* **Star Power**: `R2 Trigger`
-
-### Preset 3: USB Guitar (GH and Rock Band PS3/PS4)
-*Implemented for community testing:*
-* **Green Fret**: `R2` or `L2`
-* **Red Fret**: `Circle`
-* **Yellow Fret**: `Triangle`
-* **Blue Fret**: `Cross`
-* **Orange Fret**: `Square` or `R1`
-* **Strum Up / Down**: `D-Pad Up` / `D-Pad Down`
-* **Star Power**: `Touchpad`, `Tilt`, or `Options`
-* **Whammy**: `Right Analog Stick Y-Axis`
+### Standard DualShock 4 (Tested and Verified)
+* **Green (Lane 1)**: `L2 Trigger`
+* **Red (Lane 2)**: `L1 Bumper`
+* **Yellow (Lane 3)**: `R1 Bumper`
+* **Blue (Lane 4)**: `R2 Trigger`
+* **Orange (Lane 5)**: `Cross (X)`
+* **Whammy Wiggle (Extended Notes)**: `Right Analog Stick`
+* **Star Power**: `Triangle` (or Guitar Tilt)
+* **Open Bridge Song Store**: `Touchpad` (on Song Browser) or select `BRIDGE SONG STORE` on Title Screen
 
 ---
 
@@ -152,56 +138,25 @@ Press **OPTIONS** on the main menu or navigate to **Settings > Sub-Menu 4 (Contr
 
 | File | Purpose and Description |
 |:---|:---|
-| **`ps4_main.cpp`** | Main Orbis OS game loop, 1080p double-buffered renderer, audio mixer, UI states, and HSV color square. |
-| **`game.h`** | Rhythm engine state machine, millisecond hit windows, multipliers (1x-4x), streaks, and scoring. |
+| **`ps4_main.cpp`** | Main Orbis OS 1080p60 game loop, Guitar Hero: Aerosmith Left/Right HUD (`drawCloneHeroScoreBoxHUD`), Apple Music single-line synced lyrics (`drawGameplayLyrics`), and Bridge and Rhythmverse store screens. |
+| **`bridge_store.h`** | Native C++17 `SNGPKG` v1 (`.sng`) binary unpacker + BearSSL HTTPS client for downloading songs from Chorus Encore (`enchor.us`) directly into `/data/GH/`. |
+| **`rhythmverse_store.h`** | Native C++17 Rhythmverse store client resolving real `.sng` multi-stem `.opus`/`.ogg` packages into `/data/GH/`. |
+| **`pexels_store.h`** | Native C++17 Pexels (`https://www.pexels.com/`) 1080p & 720p MP4 live background video store downloader saving into `/data/GH_backgrounds/`. |
+| **`game.h`** | Rhythm engine state machine, 65ms hit windows, 180ms sustain release grace, 650ms miss audio auto-recovery, and Whammy Star Power recharge boost. |
 | **`midi.h`** | Dual chart parser supporting both `.chart` files and standard Guitar Hero / Rock Band `notes.mid` MIDI. |
 | **`ps4_audio_decoder.h`** | In-memory zero-stall audio streamer supporting `.opus` (libopus 1.4), `.ogg`, `.mp3`, `.flac`, `.wav`. |
-| **`mp4_player.h`** | Video player streaming MP4 background concert videos behind transparent highways. |
-| **`font_hd.h` / `font8x16.h`** | Vectorized TrueType glyph contours and fallback bitmap fonts for crisp 1080p text rendering. |
-| **`stb_image.h`** | Single-header image loader decoding JPEG and PNG textures directly to 32-bit ARGB buffers. |
-| **`icon0.png`** | 512x512 official PS4 dashboard icon with metallic forward-slanted "CLONE HERO PS4" lettering. |
-| **`package.gp4`** | OpenOrbis PKG project configuration defining `TITLE_ID=BREW00100` and staged assets. |
-| **`.build_version`** | Version tracking file automatically bumped during compilation (e.g. `1.22`). |
-| **`highways/`** | Directory containing 21 custom high-resolution highway skin textures. |
-| **`build_pkg.sh`** | Automated 7-stage script: compiles C++17, signs `eboot.bin`, and outputs `hero_v1.22.pkg`. |
-| **`update_and_build.sh`** | Quick-update utility extracting newest archives from `~/Downloads` and triggering a clean rebuild. |
-| **`upload_songs_to_ps4.sh`** | Automated FTP uploader transferring songs, album covers, and videos directly to `/data/GH/`. |
-| **`convert_video_backgrounds.sh`** | ffmpeg script optimizing concert videos for smooth 1080p PS4 background playback. |
-| **`convert_opus_songs.sh`** | Audio conversion tool encoding large songs to high-efficiency, lightweight `.opus` stems. |
-| **`convert_enchor_song.sh`** | Chart importer utility for Enchor and Chorus community setlists. |
-| **`push_to_github.sh`** | Automated Git publisher script committing, tagging, and pushing releases to GitHub. |
-| **`upload_to_github.py`** | Zero-dependency Python 3 script uploading repository and `.pkg` binary via GitHub REST API. |
-| **`RELEASE_NOTES_v1.22.md`** | Pre-formatted markdown release notes template for GitHub Releases. |
-| **`LICENSE`** | GNU General Public License v3.0 (GPL-3.0). |
-| **`.gitignore`** | Clean exclusion rules filtering compiler caches (`build/`, `*.o`, `*.elf`, `*.prx`). |
+| **`mp4_player.h`** | 1080p 60 FPS MP4 background streamer supporting Song-Specific priority, 20 Real NASA/ESA 60 FPS Space & Galaxy MP4s (`/data/GH/space_backgrounds`), and Pexels/User MP4s (`/data/GH_backgrounds`). |
+| **`download_space_backgrounds.sh`** | Automated downloader & 60 FPS ffmpeg encoder fetching 20 real NASA & ESA/Hubble 1080p space/galaxy videos. |
+| **`convert_video_backgrounds.sh`** | 60 FPS 1080p ffmpeg encoder script for custom user background videos. |
+| **`.build_version`** | Version tracking file (`1.42`). |
+| **`build_pkg.sh`** | Automated 7-stage script: compiles C++17, signs `eboot.bin`, and outputs `hero_v1.42.pkg`. |
 
 ---
 
 ## Bundled Highway Skins
 
 The `highways/` folder includes 21 high-resolution textures accessible in-game:
-
-1. `Velocity`
-2. `Metallic`
-3. `Overdose`
-4. `Electric`
-5. `Cracked`
-6. `Transparent` (for video backgrounds)
-7. `Cosmic-1`
-8. `Cosmic-2`
-9. `Cosmic-3`
-10. `FlowerPower`
-11. `Floral-1`
-12. `Floral-2`
-13. `FatTony`
-14. `PinkLaser`
-15. `Pink_Border`
-16. `Rainbow_Border`
-17. `RoyalCarpet`
-18. `SmokeHero`
-19. `VelocityColor`
-20. `Christmas06`
-21. `mA.I.nia`
+`Velocity`, `Metallic`, `Overdose`, `Electric`, `Cracked`, `Transparent`, `Cosmic-1`, `Cosmic-2`, `Cosmic-3`, `FlowerPower`, `Floral-1`, `Floral-2`, `FatTony`, `PinkLaser`, `Pink_Border`, `Rainbow_Border`, `RoyalCarpet`, `SmokeHero`, `VelocityColor`, `Christmas06`, and `mA.I.nia`.
 
 ---
 
@@ -209,15 +164,15 @@ The `highways/` folder includes 21 high-resolution textures accessible in-game:
 
 ```
 +------------------------------------------------------------------------+
-|                        PS4 Orbis OS Userland                           |
++                        PS4 Orbis OS Userland (v1.26)                   +
 +----------------------------------+-------------------------------------+
 |        Render Thread (60 Hz)     |       Audio Thread (Real-Time)      |
 |  - 1080p Double-Buffered Scanout |  - Real-Time SCHED_FIFO (Pri 90)    |
-|  - DirectMemory Tiled A8R8G8B8   |  - In-Memory Zero-Stall Streaming   |
-|  - Perspective Highway 3D Math   |  - 256-sample grain (10.66ms DMA)   |
-|  - 1D Scanline AA Ellipse Gems   |  - Native Multi-Stem Mixing (.opus) |
-|  - Receptors & Hit Sparks (260ms)|  - Real-Time Guitar Stem Muting     |
-|  - 21 Custom Highway Textures    |  - Marshall JCM Tube Overdrive SFX  |
+|  - 20 Real 60FPS NASA/ESA MP4s   |  - In-Memory Zero-Stall Streaming   |
+|  - Raised 3D Fret Receptor Gems  |  - 256-sample grain (10.66ms DMA)   |
+|  - Whammy-Wiggling Sustain Tails |  - Native Multi-Stem Mixing (.opus) |
+|  - 0-Star Default & High Scores  |  - 650ms Auto-Bounce Stem Recovery  |
+|  - Bridge SNGPKG Store & Unpack  |  - Guitar Hero Fretboard Flub SFX   |
 +----------------------------------+-------------------------------------+
 ```
 
@@ -225,30 +180,25 @@ The `highways/` folder includes 21 high-resolution textures accessible in-game:
 
 ## Building from Source
 
-### Prerequisites
-* Linux (Ubuntu 20.04/22.04, Debian, Arch Linux) or WSL2.
-* [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) installed and exported:
-  ```bash
-  export OO_PS4_TOOLCHAIN="/home/username/Documents/OpenOrbis/PS4Toolchain"
-  ```
-* Host packages:
-  ```bash
-  sudo apt update && sudo apt install -y build-essential clang llvm lld git python3 curl unzip
-  ```
-
-### Build Command
 ```bash
-chmod +x *.sh
+chmod +x *.sh *.py
+./download_space_backgrounds.sh   # Optional: fetches & encodes the 20 real 60FPS NASA/ESA 1080p MP4s
 ./build_pkg.sh
 ```
-Output package: **`hero_v1.22.pkg`** (installable directly via GoldHEN Package Installer).
+Output package: **`hero_v1.26.pkg`** (installable directly via GoldHEN Package Installer).
 
+---
 
+## Publishing Releases to GitHub
+
+1. Build the package: `./build_pkg.sh`
+2. Open: `https://github.com/rieuxmin/Clone-Hero-PS4/releases/new`
+3. Tag: `v1.26` | Title: `Clone Hero PS4 v1.26`
+4. Drag and drop `hero_v1.26.pkg` into the attachments box.
+5. Click **Publish release**.
 
 ---
 
 ## License
 
-This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for details.
-
-*Disclaimer: Clone Hero and Guitar Hero are registered trademarks of their respective owners. This is an independent, non-commercial open-source homebrew recreation.*
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for full details.

@@ -31,18 +31,18 @@ if [ -z "$ZIP_PATH" ]; then
 fi
 
 if [ -z "$ZIP_PATH" ] || [ ! -f "$ZIP_PATH" ]; then
-    echo "ERROR: Could not find ps4_hero_build_v1.22.zip in ~/Downloads or /downloads."
+    echo "ERROR: Could not find ps4_hero_build_v1.30.zip (or ps4_hero_build_latest.zip) in ~/Downloads or /downloads."
     echo ""
     echo "Usage:"
-    echo "  ./update_and_build.sh /path/to/ps4_hero_build_v1.22.zip"
-    echo "Or place ps4_hero_build_v1.22.zip in ~/Downloads and re-run."
+    echo "  ./update_and_build.sh /path/to/ps4_hero_build_v1.30.zip"
+    echo "Or place ps4_hero_build_v1.30.zip in ~/Downloads and re-run."
     exit 1
 fi
 
 echo "[+] Located update package: $ZIP_PATH"
-echo "[+] Extracting fresh v1.22 files directly into $SCRIPT_DIR..."
+echo "[+] Extracting fresh v1.30 files directly into $SCRIPT_DIR..."
 unzip -o "$ZIP_PATH" -d "$SCRIPT_DIR"
-chmod +x "$SCRIPT_DIR"/*.sh 2>/dev/null || true
+chmod +x "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.py 2>/dev/null || true
 
 echo "[+] Wiping stale build objects (forcing clean rebuild of ps4_main.cpp)..."
 rm -f "$SCRIPT_DIR/build/ps4_main.o" "$SCRIPT_DIR/build/hero.elf" "$SCRIPT_DIR/build/hero.oelf" "$SCRIPT_DIR/build/pkg_root/eboot.bin"

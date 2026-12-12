@@ -27,9 +27,22 @@ struct Section {
     std::string name;
 };
 
+struct LyricWord {
+    double time = 0.0;
+    std::string text;
+};
+
+struct LyricLine {
+    double time = 0.0;
+    double endTime = 0.0;
+    std::string text;
+    std::vector<LyricWord> words;
+};
+
 struct Chart {
     std::vector<Note> notes;
     std::vector<Section> sections;
+    std::vector<LyricLine> lyrics;
     double bpm = 120.0;
     double duration = 180.0;
     int baseScore = 10000;
@@ -49,7 +62,8 @@ struct Game {
     int overstrums = 0;
     int rockMeter = 70;
     int flubEvents = 0;           // Increments on every note miss or overstrum for GH flub SFX
-    bool guitarMuted = false;     // Guitar stem ducks on miss/overstrum, restores on next hit
+    bool guitarMuted = false;     // Guitar stem ducks on miss/overstrum, auto-recovers after 0.55s or on next hit!
+    double guitarMuteEndTime = -10.0;
 
     // Star Power / Overdrive state (Clone Hero / YARG exact 0..100% bar with active recharge)
     double starPower = 0.0;       // 0.0 .. 100.0
@@ -82,6 +96,7 @@ struct Game {
         rockMeter = 70;
         flubEvents = 0;
         guitarMuted = false;
+        guitarMuteEndTime = -10.0;
         starPower = 0.0;
         spActive = false;
         spEndTime = 0.0;
@@ -124,6 +139,7 @@ struct Game {
         first = 0;
         combo = 0;
         guitarMuted = false;
+        guitarMuteEndTime = -10.0;
         sustainScoreCarry = 0.0;
         lastUpdateTime = targetTime;
         for (size_t i = 0; i < ch->notes.size(); i++) {
@@ -165,6 +181,10 @@ struct Game {
 
     int activeMultiplier() const {
         return baseMultiplier() * (spActive ? 2 : 1);
+    }
+
+    int mult() const {
+        return activeMultiplier();
     }
 
     // Clone Hero Star Rating (0 to 7 stars + fractional progress 0.0..1.0 to next star)
@@ -212,22 +232,23 @@ struct Game {
             for (int l = 0; l < 5; l++) if (noteLanes & (1 << l)) lane = l;
             int higherMask = ~((1 << (lane + 1)) - 1) & 0x1F;
             if (isTapEvent) {
-                if (difficulty <= 1) return ((justPressed & (1 << lane)) != 0) || ((held & (1 << lane)) != 0);
-                return (((justPressed & (1 << lane)) != 0) || ((held & (1 << lane)) != 0)) && ((held & higherMask) == 0);
+                bool laneActive = ((justPressed & (1 << lane)) != 0) || ((held & (1 << lane)) != 0);
+                return laneActive && ((held & higherMask) == 0);
             } else {
                 // Clone Hero single-note anchoring: lower frets can be held, higher frets cannot
                 if (difficulty == 0) return (held & (1 << lane)) != 0;
                 return ((held & (1 << lane)) != 0) && ((held & higherMask) == 0);
             }
         } else {
-            // Chord: exact fret match required (on Easy/Medium allow lower anchor)
-            if (difficulty <= 1) {
-                int maxBit = 0;
-                for (int b = 4; b >= 0; b--) if (noteLanes & (1 << b)) { maxBit = b; break; }
-                int higherMask = ~((1 << (maxBit + 1)) - 1) & 0x1F;
-                return ((held & noteLanes) == noteLanes) && ((held & higherMask) == 0);
+            // Chord: STRICT EXACT FRET MATCH REQUIRED across all difficulties and modes!
+            // If the chord is Green + Yellow, ONLY Green and Yellow can be held.
+            // Absolutely no extra frets (lower, between, or higher) allowed!
+            if ((held & 0x1F) != noteLanes) return false;
+            if (isTapEvent && justPressed != 0) {
+                // In Tap Mode, at least one of the chord's frets must be newly tapped
+                return (justPressed & noteLanes) != 0;
             }
-            return (held & 0x1F) == noteLanes;
+            return true;
         }
     }
 
@@ -239,6 +260,7 @@ struct Game {
         combo++;
         if (combo > maxCombo) maxCombo = combo;
         guitarMuted = false; // Restore guitar stem to 100% volume immediately on hit!
+        guitarMuteEndTime = -10.0;
 
         int mult = activeMultiplier();
         int chordCount = 0;
@@ -348,12 +370,13 @@ struct Game {
             overstrums++;
             flubEvents++;
             guitarMuted = true;
+            guitarMuteEndTime = t + 0.55; // Auto-bounce back audio after 0.55s or on next hit!
             rockMeter = std::max(0, rockMeter - 2);
             lastOverstrumTime = t;
         }
     }
 
-    void update(double now, int held = 0, bool tapMode = false) {
+    void update(double now, int held = 0, bool tapMode = false, float whammyAmt = 0.0f) {
         if (!ch) return;
         // Never evaluate notes or miss logic during pre-song lead-in (now < -0.05)!
         // Guarantees early notes are NEVER falsely marked as missed or drawn greyed-out on song launch!
@@ -363,6 +386,11 @@ struct Game {
         }
         double dt = (lastUpdateTime > 0.0 && now > lastUpdateTime) ? (now - lastUpdateTime) : 0.0;
         lastUpdateTime = now;
+
+        // Auto-bounce back guitar audio after 0.55s so empty sections / rests never stay muted!
+        if (guitarMuted && now >= guitarMuteEndTime) {
+            guitarMuted = false;
+        }
 
         // Clone Hero / YARG Beat-Synchronized Star Power Drain (8 measures = 32 beats)
         if (spActive) {
@@ -397,11 +425,11 @@ struct Game {
 
             if (diff > 0.15) break;
 
-            // Clone Hero / YARG HOPO & Tap Front-End Pre-Hold Catch
-            // HOPOs auto-hit when combo > 0 and frets are held across strikeline; Tap mode auto-hits even at combo == 0!
-            if (!n.hit && !n.missed && ((n.isHopo && combo > 0) || tapMode)) {
-                if (diff <= 0.030 && diff >= -hitWindow) {
-                    if (matchesFrets(n.mask, held, held, false, difficulty)) {
+            // Clone Hero / YARG HOPO Single-Note Pre-Hold Catch
+            // Single HOPOs auto-hit when combo > 0 and frets are held across strikeline (never chords or passive hold in tap mode!)
+            if (!n.hit && !n.missed && n.isHopo && combo > 0 && ((n.mask & 0x1F) & ((n.mask & 0x1F) - 1)) == 0) {
+                if (diff <= 0.025 && diff >= -hitWindow) {
+                    if (matchesFrets(n.mask, held, 0, false, difficulty)) {
                         registerHit(n, i, now);
                     }
                 }
@@ -424,13 +452,13 @@ struct Game {
                             score += pts;
                             sustainScoreCarry -= pts;
                         }
-                        for (int l = 0; l < 5; l++) {
-                            if (noteLanes & (1 << l)) laneFlameTime[l] = now;
-                        }
                         if (n.isStarPower) {
-                            starPower = std::min(100.0, starPower + dt * 4.5);
+                            double spRate = 3.5 + (double)std::clamp(whammyAmt, 0.0f, 1.0f) * 8.5;
+                            starPower = std::min(100.0, starPower + dt * spRate);
                         }
                     } else if (now - n.time > 0.10) {
+                        // Letting off an already-hit extended note early ONLY stops extra tail points;
+                        // it NEVER mutes the guitar audio or penalizes the player!
                         n.sustainActive = false;
                     }
                 } else {
@@ -445,6 +473,7 @@ struct Game {
                 misses++;
                 flubEvents++;
                 guitarMuted = true;
+                guitarMuteEndTime = now + 0.55; // Auto-bounce back after 0.55s or on next hit!
                 rockMeter = std::max(0, rockMeter - 3);
                 if (n.isStarPower && n.spPhraseId > 0) {
                     cancelStarPowerPhrase(i, n.spPhraseId);

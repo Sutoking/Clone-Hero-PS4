@@ -491,23 +491,22 @@ static inline int getTextWidthHD(const char* str, bool large = false) {
     return total;
 }
 
-// High-contrast alpha blend pixel (src over dst) for razor-sharp 1080p text
+// Precision linear alpha blend pixel (src over dst) for razor-sharp, non-blurry 1080p text
 static inline void blendPxHD(uint32_t* fb, int x, int y, uint32_t col, uint8_t alpha) {
-    if ((unsigned)x >= 1920u || (unsigned)y >= 1080u || alpha < 16) return;
+    if ((unsigned)x >= 1920u || (unsigned)y >= 1080u || alpha < 12) return;
     uint32_t* p = fb + (size_t)y * 1920 + x;
-    // Boost contrast curve so glyph stems are 100% solid and edges are crisp
-    uint32_t sharpA = ((uint32_t)alpha * 320u) >> 8;
-    if (sharpA >= 250u) {
+    if (alpha >= 250u) {
         *p = col;
         return;
     }
     uint32_t dst = *p;
     uint32_t r1 = (col >> 16) & 0xff, g1 = (col >> 8) & 0xff, b1 = col & 0xff;
     uint32_t r0 = (dst >> 16) & 0xff, g0 = (dst >> 8) & 0xff, b0 = dst & 0xff;
-    uint32_t inv = 255u - sharpA;
-    uint32_t r = (r1 * sharpA + r0 * inv) >> 8;
-    uint32_t g = (g1 * sharpA + g0 * inv) >> 8;
-    uint32_t b = (b1 * sharpA + b0 * inv) >> 8;
+    uint32_t a = (uint32_t)alpha;
+    uint32_t inv = 255u - a;
+    uint32_t r = (r1 * a + r0 * inv) >> 8;
+    uint32_t g = (g1 * a + g0 * inv) >> 8;
+    uint32_t b = (b1 * a + b0 * inv) >> 8;
     *p = 0xff000000 | (r << 16) | (g << 8) | b;
 }
 
@@ -579,14 +578,21 @@ static inline void drawTextHDRaw(uint32_t* fb, int x, int y, const char* str, ui
         }
         const GlyphHD& g = table[c];
         const uint8_t* src = g.data;
-        uint8_t minAlpha = isShadowPass ? 128 : 24;
+        uint8_t minAlpha = isShadowPass ? 76 : 36;
         for (int r = 0; r < g.h; r++) {
             int py = y + r;
             if ((unsigned)py >= 1080u) continue;
             for (int colIdx = 0; colIdx < g.w; colIdx++) {
                 uint8_t a = src[r * g.w + colIdx];
                 if (a >= minAlpha) {
-                    blendPxHD(fb, curX + colIdx, py, col, isShadowPass ? 210 : a);
+                    if (isShadowPass) {
+                        uint8_t shA = (uint8_t)((a * 175u) >> 8);
+                        blendPxHD(fb, curX + colIdx, py, col, shA);
+                    } else {
+                        // Crisp sRGB stem contrast curve: eliminates faint blurry outer halo on 1080p TVs
+                        uint32_t sharpA = (a >= 190) ? 255u : ((uint32_t)(a - 36) * 255u) / 154u;
+                        blendPxHD(fb, curX + colIdx, py, col, (uint8_t)sharpA);
+                    }
                 }
             }
         }
@@ -596,11 +602,13 @@ static inline void drawTextHDRaw(uint32_t* fb, int x, int y, const char* str, ui
     }
 }
 
-// Draw with crisp drop-shadow on core strokes only (eliminates blurry edge halo)
+// Draw clean, razor-sharp anti-aliased TrueType text with crisp micro-shadow contrast over translucent Liquid Glass
 static inline void drawTextHD(uint32_t* fb, int x, int y, const char* str, uint32_t col, bool large = false, int maxPxWidth = 99999) {
     if (!str) return;
-    int sh = large ? 2 : 1;
-    drawTextHDRaw(fb, x + sh, y + sh, str, 0xff040810, large, maxPxWidth, true);
+    uint32_t lum = ((col >> 16) & 0xFFu) + ((col >> 8) & 0xFFu) + (col & 0xFFu);
+    if (large || lum >= 260u) {
+        drawTextHDRaw(fb, x + 1, y + 1, str, 0xff030710, large, maxPxWidth, true);
+    }
     drawTextHDRaw(fb, x, y, str, col, large, maxPxWidth, false);
 }
 

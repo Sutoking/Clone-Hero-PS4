@@ -87,12 +87,12 @@ find "$TARGET_DIR" -type f \( -iname "*.mp4" -o -iname "*.mov" -o -iname "*.mkv"
 
     tmp_mp4="$dir/.${stem}_temp_ps4.mp4"
     orig_size="$(du -h "$vid" | cut -f1)"
-    echo "  [>] Converting $base ($orig_size) -> Full HD 1920x1080 PS4 $(basename "$out_mp4")..."
+    echo "  [>] Converting $base ($orig_size) -> Full HD 1920x1080 60FPS PS4 $(basename "$out_mp4")..."
 
     if ffmpeg -nostdin -y -loglevel error -i "$vid" \
         -an \
-        -vf "fps=30,scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:1080" \
-        -c:v mjpeg -pix_fmt yuvj420p -q:v 2 \
+        -vf "fps=60,scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:1080" \
+        -c:v mjpeg -pix_fmt yuvj420p -q:v 3 \
         -movflags +faststart \
         "$tmp_mp4" </dev/null; then
         mv -f "$tmp_mp4" "$out_mp4"

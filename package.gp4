@@ -33,6 +33,7 @@
     <dir targ_name="assets">
       <dir targ_name="song" />
       <dir targ_name="audio" />
+      <dir targ_name="highways" />
       <dir targ_name="fonts" />
       <dir targ_name="images" />
       <dir targ_name="misc" />
