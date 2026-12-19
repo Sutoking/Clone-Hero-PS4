@@ -186,6 +186,21 @@ static void camera() {
         assert(y(project(0,duration)) == hit && width(project(0,duration)) == bottom);
         assert(y(project(duration,duration)) == farY);
         for (int lane=0; lane<5; ++lane) assert(offset(lane,1)==(lane-2)*168);
+        // Check velocity, not just direction. The original R2 test allowed
+        // gems to gain 32 percent in speed by the time they reached the line.
+        for (int hz : {30, 60, 120}) {
+            double dy = double(hit - farY) / (duration * hz);
+            for (int i=1; i<duration*hz+.2*hz; ++i) {
+                double ahead = duration - double(i)/hz;
+                double p0 = project(ahead + 1./hz,duration);
+                double p1 = project(ahead,duration);
+                assert(std::abs((y(p1)-y(p0)) - dy) < .0002);
+                for (int lane=0; lane<5; ++lane) {
+                    double dx = (lane-2) * dy * slope / 5.;
+                    assert(std::abs((offset(lane,p1)-offset(lane,p0))-dx) < .0002);
+                }
+            }
+        }
         double last = -1;
         for (int k=0; k<=1100; ++k) {
             double p = project(duration * (1 - k/1000.),duration);
@@ -195,6 +210,134 @@ static void camera() {
     }
     assert(alpha(farY)==0 && alpha(farY+fadeHeight)==256 && alpha(farY+fadeHeight/2)==128);
     for (int i=-20; i<=fadeHeight+20; ++i) assert(alpha(farY+i)<=alpha(farY+i+1));
-    puts("PASS   monotonic perspective, five receptor centres, all 64 difficulty/speed pairs and horizon fade");
+    puts("PASS   constant lane velocity at 30/60/120 Hz, five receptor centres, all 64 difficulty/speed pairs and horizon fade");
 }
-int main() { timing(); chartReader(); midiReader(); camera(); }
+
+static void feedback() {
+    using namespace miss;
+    Game g;
+    Chart c;
+    for (int k=0; k<12; ++k) c.notes.push_back({1+k*.125, 1});
+    g.reset(&c, 3);
+    int picks = 0;
+    for (int f=0; f<=180; ++f) {
+        double t = f/60.;
+        g.update(t);
+        auto a = dispatch(g.feedback, t, Auto, defaultVolume, false);
+        assert(!a.dip);
+        if (a.pickPercent) ++picks;
+    }
+    assert(g.misses == 12 && picks == 1);
+
+    // A wrong strum and the subsequent missed gem must not create two cues.
+    g.reset(&c, 3);
+    g.strum(1, 8);
+    g.update(1.05,8);
+    assert(dispatch(g.feedback,1.05,Pick,25,false).pickPercent == 25);
+    g.update(1.09,8);
+    assert(g.misses == 1 && g.overstrums == 1);
+    assert(!dispatch(g.feedback,1.09,Pick,25,false).pickPercent);
+    g.seekTo(1.1);
+    assert(g.first == 1);
+    g.strum(1.125, 1);
+    g.update(1.34);
+    auto a = dispatch(g.feedback,1.34,Auto,25,true);
+    assert(a.dip && !a.pickPercent);
+    g.strum(1.375,1);
+    assert(!dispatch(g.feedback,1.375,Auto,25,true).dip);
+
+    for (bool split : {false,true}) for (int mode = Auto; mode < ModeCount; ++mode) {
+        Gate gate;
+        gate.error(1.);
+        auto event = dispatch(gate, 1., mode, 25, split);
+        assert(event.dip == (split && (mode == Auto || mode == GuitarOnly)));
+        assert(event.pickPercent == ((mode == Pick || (mode == Auto && !split)) ? 25 : 0));
+        assert(!dispatch(gate,1.16,mode,25,split).dip);
+    }
+    Gate gate;
+    gate.error(1);
+    assert(gate.takeCue());
+    gate.hit();
+    gate.error(1.1);
+    assert(!gate.takeCue());
+    gate.hit();
+    gate.error(1.4);
+    assert(gate.takeCue());
+    gate.error(1.9);
+    assert(!gate.takeCue());
+    gate.error(2.6);
+    assert(gate.takeCue());
+    assert(isGuitar("/songs/rock/guitar.opus",""));
+    assert(isGuitar("track-guitar.ogg","track-"));
+    assert(!isGuitar("/songs/Guitar/guitar-hero/song.ogg",""));
+    assert(!isGuitar("/songs/guitar/rhythm.wav",""));
+
+    GuitarGain gain;
+    int prev = 2*GuitarGain::full;
+    for (int i=0; i<576; ++i) {
+        int next = gain.step(true);
+        assert(prev - next == 4);
+        prev = next;
+    }
+    assert(gain.step(true) == GuitarGain::full);
+    assert(GuitarGain::sample(24000, GuitarGain::full) == 9000);
+    for (int i=0; i<2304; ++i) {
+        int next = gain.step(false);
+        assert(next - prev == 1);
+        prev = next;
+    }
+    for (int sample=-32768; sample<=32767; ++sample)
+        assert(GuitarGain::sample(sample, gain.step(false)) == sample * 3 / 4);
+
+    PickSound pick;
+    pick.init();
+    std::vector<short> audio(PickSound::frames*2 + 10);
+    pick.start(defaultVolume);
+    pick.mix(audio.data(), 512);
+    pick.start(100); // cannot interrupt a cue already in flight
+    pick.mix(audio.data()+1024, PickSound::frames - 512);
+    int peak=0;
+    for (int i=0; i<PickSound::frames; ++i) {
+        peak = std::max(peak, std::abs(int(audio[2*i])));
+        assert(audio[2*i] == audio[2*i+1]);
+    }
+    assert(!pick.active() && audio.front()==0 && audio[2*PickSound::frames-1]==0);
+    assert(peak > 750 && peak < 2500);
+    pick.start(0);
+    assert(!pick.active());
+    for (int i=0;i<PickSound::frames;++i) { audio[2*i]=32767; audio[2*i+1]=-32768; }
+    pick.start(100);
+    pick.mix(audio.data(), PickSound::frames);
+    for (int i=0;i<PickSound::frames;++i)
+        assert(audio[2*i] >= 22767 && audio[2*i+1] <= -22768);
+    printf("PASS   12 misses, one cue, all miss modes, guitar ramps, stereo headroom and default peak %d/32768\n", peak);
+}
+
+static void strumStats() {
+    Chart c;
+    c.notes = {{1,3}, {2,1}, {3,2,0,true}, {4,4}, {5,8}, {6,16}, {7,1}};
+    c.notes[3].isTap = true;
+    Game g;
+    g.reset(&c,3);
+    g.strum(.975,1);
+    g.update(1.005,3);
+    assert(g.timing.count == 1 && g.timing.median() == -25);
+    g.strum(2.025,1);
+    assert(g.timing.median() == 0);
+    g.update(3,2);                        // HOPO
+    g.update(4,4);                        // tap
+    g.judge(5,8,true,true);               // All-Taps
+    g.registerHit(c.notes[5],5,6);        // bot
+    g.strum(7.012,1);
+    assert(g.notesHit == 7 && g.timing.count == 3);
+    assert(g.timing.early == 1 && g.timing.late == 1 && g.timing.median() == 12);
+    g.reset(&c, 0, 2);
+    assert(g.timing.count == 0);
+    g.update(1.38);
+    assert(c.notes[0].missed && g.first == 0);
+    g.update(1.9);
+    assert(g.first == 1);
+    puts("PASS   physical strum timestamps, median offset, assisted hit exclusions and missed gem lifetime");
+}
+
+int main() { timing(); chartReader(); midiReader(); camera(); feedback(); strumStats(); }

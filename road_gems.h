@@ -31,7 +31,11 @@ static void drawRoadGem(uint32_t* fb, int lane, double p, uint32_t laneColor,
     using namespace highway;
     const float cx = W * .5f + offset(lane, p), cy = y(p);
     const float scale = width(p) / bottom;
-    const float rx = 64.f * scale, ry = rx * (.245f + .175f * scale);
+    // Grow both radii linearly, retaining R2's far and near silhouettes.
+    const float rx = 64.f * scale;
+    constexpr float farScale = float(top) / bottom;
+    constexpr float farRadius = 64.f * farScale * (.245f + .175f * farScale);
+    const float ry = farRadius + float(p) * (64.f * .42f - farRadius);
     const float lean = (lane - 2) * slope / 5.f;
     const uint32_t ink = C(8, 11, 20), white = C(250, 254, 255);
     const uint32_t body = missed ? C(76, 80, 92) : laneColor;

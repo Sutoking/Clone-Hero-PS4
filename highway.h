@@ -1,8 +1,8 @@
 #pragma once
 #include "game.h"
 
-// One camera for every moving element, with a compressed depth range so
-// players can still read consecutive notes at the far end of the highway.
+// Perspective comes from the lane width. Depth is linear in song time so
+// equal subdivisions stay equally spaced all the way through the receptors.
 namespace highway {
 constexpr int hit = 935, farY = 252, top = 204, bottom = 840;
 constexpr int fadeHeight = 102;
@@ -14,8 +14,7 @@ inline double travelTime(int difficulty, int speed) {
 }
 
 inline double project(double secondsAhead, double duration) {
-    double u = std::clamp(secondsAhead / duration, -.35, 1.);
-    return (1. - u) / (1. + .15 * u);
+    return 1. - std::clamp(secondsAhead / duration, -.35, 1.);
 }
 
 inline float width(double p) { return float(top + (bottom - top) * p); }

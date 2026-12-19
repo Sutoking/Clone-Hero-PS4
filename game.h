@@ -1,5 +1,6 @@
 // Five-fret scoring for the PS4 Riffmaster build.
 #pragma once
+#include "miss_audio.h"
 #include <vector>
 #include <string>
 #include <cmath>
@@ -51,6 +52,36 @@ struct Chart {
     std::string charter = "";
 };
 
+// Only actual strokes on required strum notes measure the player's timing.
+// HOPOs can auto-hit at the window edge. A buffered stroke keeps its original
+// timestamp even when the last fret arrives several milliseconds later.
+struct StrumTiming {
+    static constexpr int range = 105;
+    int bins[2 * range + 1]{};
+    int count = 0, early = 0, late = 0;
+    void record(const Note& n, double stroke, bool allTaps) {
+        if (n.isHopo || n.isTap || allTaps) return;
+        int ms = std::clamp(int(std::round(1000 * (stroke - n.time))), -range, range);
+        ++bins[ms + range];
+        ++count;
+        if (ms < -15) ++early;
+        if (ms > 15) ++late;
+    }
+    int median() const {
+        if (!count) return 0;
+        int seen = 0, low = -range;
+        for (int i = 0; i <= 2 * range; ++i) {
+            seen += bins[i];
+            if (seen < (count + 1) / 2) continue;
+            if (seen > count / 2) return i - range;
+            low = i - range;
+            while (++i <= 2 * range && !bins[i]) {}
+            return (low + i - range) / 2;
+        }
+        return 0;
+    }
+};
+
 struct Game {
     Chart* ch = nullptr;
     size_t first = 0;
@@ -61,9 +92,8 @@ struct Game {
     int misses = 0;
     int overstrums = 0;
     int rockMeter = 70;
-    int flubEvents = 0;           // Increments on every note miss or overstrum for GH flub SFX
-    bool guitarMuted = false;     // Guitar stem ducks on miss/overstrum, auto-recovers after 0.55s or on next hit!
-    double guitarMuteEndTime = -10.0;
+    miss::Gate feedback;
+    StrumTiming timing;
 
     // Star Power / Overdrive state (Clone Hero / YARG exact 0..100% bar with active recharge)
     double starPower = 0.0;       // 0.0 .. 100.0
@@ -80,7 +110,7 @@ struct Game {
     double lastUpdateTime = 0.0;
 
     // Timing is independent of both calibration and visual scroll speed.
-    struct Pending { int index = -1; double until = 0; } pending;
+    struct Pending { int index = -1; double until = 0, stroke = 0; bool allTaps = false; } pending;
     double fretGrace = .032, followGrace = .045, coveredUntil = -10;
     int previousHeld = 0;
     bool articulated = false;
@@ -109,9 +139,8 @@ struct Game {
         misses = 0;
         overstrums = 0;
         rockMeter = 70;
-        flubEvents = 0;
-        guitarMuted = false;
-        guitarMuteEndTime = -10.0;
+        timing = {};
+        feedback = {};
         starPower = 0.0;
         spActive = false;
         spEndTime = 0.0;
@@ -152,15 +181,14 @@ struct Game {
         if (!ch) return;
         first = 0;
         combo = 0;
-        guitarMuted = false;
-        guitarMuteEndTime = -10.0;
+        feedback = {};
         sustainScoreCarry = 0.0;
         clearInput();
         lastHitTime = lastOverstrumTime = -10;
         for (auto& flame : laneFlameTime) flame = -10;
         lastUpdateTime = targetTime;
         for (size_t i = 0; i < ch->notes.size(); i++) {
-            if (ch->notes[i].time < targetTime - 0.10) {
+            if (targetTime - ch->notes[i].time > missWindow + 1e-8) {
                 ch->notes[i].hit = true;
                 ch->notes[i].missed = false;
                 ch->notes[i].sustainActive = false;
@@ -279,8 +307,7 @@ struct Game {
         notesHit++;
         combo++;
         if (combo > maxCombo) maxCombo = combo;
-        guitarMuted = false; // Restore guitar stem to 100% volume immediately on hit!
-        guitarMuteEndTime = -10.0;
+        feedback.hit();
 
         int mult = activeMultiplier();
         int chordCount = 0;
@@ -350,9 +377,7 @@ struct Game {
     void overstrum(double t) {
         combo = 0;
         overstrums++;
-        flubEvents++;
-        guitarMuted = true;
-        guitarMuteEndTime = t + 0.55;
+        feedback.error(t);
         rockMeter = std::max(0, rockMeter - 2);
         lastOverstrumTime = t;
         coveredUntil = -10;
@@ -370,7 +395,10 @@ struct Game {
             overstrum(std::min(t, expired));
             return false;
         }
-        if (matchesFrets(n.mask, held, 0, false, difficulty)) registerHit(n, idx, t);
+        if (matchesFrets(n.mask, held, 0, false, difficulty)) {
+            timing.record(n, pending.stroke, pending.allTaps);
+            registerHit(n, idx, t);
+        }
         return true;
     }
 
@@ -394,10 +422,8 @@ struct Game {
                 n.missed = true;
                 combo = 0;
                 misses++;
-                flubEvents++;
+                feedback.error(t);
                 coveredUntil = -10;
-                guitarMuted = true;
-                guitarMuteEndTime = t + .55;
                 rockMeter = std::max(0, rockMeter - 3);
                 if (n.isStarPower) cancelStarPowerPhrase(i, n.spPhraseId);
                 continue;
@@ -409,6 +435,7 @@ struct Game {
             Note& n = ch->notes[target];
             if (matchesFrets(n.mask, held, 0, false, difficulty)) {
                 if (stroke) {
+                    timing.record(n, t, allTaps);
                     registerHit(n, target, t);
                     return;
                 }
@@ -431,7 +458,7 @@ struct Game {
             coveredUntil = -10;
             return;
         }
-        if (target >= 0) pending = {target, t + fretGrace};
+        if (target >= 0) pending = {target, t + fretGrace, t, allTaps};
         else overstrum(t);
     }
 
@@ -450,11 +477,6 @@ struct Game {
         double dt = (lastUpdateTime > 0.0 && now > lastUpdateTime) ? (now - lastUpdateTime) : 0.0;
         lastUpdateTime = now;
 
-        // Auto-bounce back guitar audio after 0.55s so empty sections / rests never stay muted!
-        if (guitarMuted && now >= guitarMuteEndTime) {
-            guitarMuted = false;
-        }
-
         // Clone Hero / YARG Beat-Synchronized Star Power Drain (8 measures = 32 beats)
         if (spActive) {
             double bpm = (ch->bpm > 20.0) ? ch->bpm : 120.0;
@@ -471,10 +493,11 @@ struct Game {
 
         const size_t totalNotes = ch->notes.size();
 
-        // Advance `first` past completely finished notes (> 0.28s behind strikeline)
+        // At Easy 75%, a missed gem needs up to .83s to clear the bottom.
+        // Keep it drawable until its trailing edge is offscreen.
         while (first < totalNotes) {
             const Note& fn = ch->notes[first];
-            if ((fn.hit || fn.missed) && !fn.sustainActive && (now - (fn.time + fn.sustain)) > 0.28) {
+            if ((fn.hit || fn.missed) && !fn.sustainActive && (now - (fn.time + fn.sustain)) > (fn.missed ? .85 : .28)) {
                 first++;
             } else {
                 break;

@@ -1125,7 +1125,8 @@ static uint32_t g_themeFontSecondary = 0xFFCBD5E1u;
 static uint32_t g_themeHighwayTint   = 0xFF1E293Bu;
 static uint32_t g_themeReceptorGlow  = 0xFF38BDF8u;
 
-static bool g_flubSoundEnabled   = true;
+static int g_missMode = miss::Auto;
+static int g_pickVolume = miss::defaultVolume;
 static int  g_songBrowserStyle   = 1; // 1 = Netflix/Stremio App-Tile Grid, 0 = Original Classic Wheel List
 
 static uint32_t hsvToRgbCol(int hDeg, int sPct, int vPct) {
@@ -3255,7 +3256,7 @@ static int64_t g_playSeqCounter = 1;
 
 static void loadSongPlayStats() {
     g_songStatsMap.clear();
-    FILE* f = fopen("/data/GH/riff2_stats.ini", "rb");
+    FILE* f = fopen("/data/GH/riff3_stats.ini", "rb");
     if (!f) return;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
@@ -3290,7 +3291,7 @@ static void loadSongPlayStats() {
 
 static void saveSongPlayStats() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff2_stats.ini", "wb");
+    FILE* f = fopen("/data/GH/riff3_stats.ini", "wb");
     if (!f) return;
     for (const auto& kv : g_songStatsMap) {
         if (kv.second.playCount > 0 || kv.second.lastPlayedSeq > 0 || kv.second.bestScore > 0) {
@@ -4300,85 +4301,18 @@ struct Ev { double t; int held; bool stroke; };
 static const int MAX_AUDIO_STEMS = 8;
 static pthread_mutex_t g_vorbisMutex = PTHREAD_MUTEX_INITIALIZER;
 static Ps4AudioStream g_audioStems[MAX_AUDIO_STEMS];
-static bool g_isGuitarStem[MAX_AUDIO_STEMS] = {false};
+static int g_guitarIndex = -1;
 static int g_numAudioStems = 0;
 static int64_t g_totalFrames = 0;
 static bool g_silentClockFallback = false;
 
 // ============================================================================
-// GUITAR HERO / CLONE HERO MISS & OVERSTRUM FRETBOARD FLUB AUDIO SYNTHESIZER
-// ============================================================================
-// 6 distinct physical-modeling damped low guitar string thud + metallic fret
-// buzz + pick scrape transients (~145ms at 48kHz). Triggered on note miss or
-// overstrum when g_flubSoundEnabled is active.
-static const int NUM_FLUB_VARIANTS = 6;
-static const int FLUB_FRAMES = 6960; // 145ms @ 48000 Hz
-static short g_flubBank[NUM_FLUB_VARIANTS][FLUB_FRAMES];
-static std::atomic<int>  g_flubTriggerSeq{0};
-static std::atomic<bool> g_guitarStemMuted{false};
-
-static void initGuitarFlubSounds() {
-    // 6 authentic low string fundamentals (Drop D, Low E, F, G, A, D)
-    const float baseFreqs[NUM_FLUB_VARIANTS] = { 73.4f, 82.4f, 87.3f, 98.0f, 110.0f, 146.8f };
-    uint32_t rng = 0x9E3779B9u;
-    auto nextNoise = [&]() -> float {
-        rng ^= rng << 13;
-        rng ^= rng >> 17;
-        rng ^= rng << 5;
-        return ((float)(rng & 0xFFFFu) / 32768.0f) - 1.0f;
-    };
-
-    for (int v = 0; v < NUM_FLUB_VARIANTS; v++) {
-        float f0 = baseFreqs[v];
-        float phase1 = 0.0f, phase2 = 0.0f, phase3 = 0.0f, phase4 = 0.0f;
-        float bpf1 = 0.0f, bpf2 = 0.0f;
-        for (int i = 0; i < FLUB_FRAMES; i++) {
-            float t = (float)i / (float)RATE;
-
-            // 1. Sharp Pick Attack / Plectrum Snap (first 10-12ms):
-            // Bandpass-filtered high frequency click simulating plastic pick snapping wound string
-            float clickEnv = std::exp(-t * 260.0f);
-            float n = nextNoise();
-            bpf1 += (n - bpf1) * 0.42f;
-            bpf2 += (bpf1 - bpf2) * 0.42f;
-            float pickClick = (bpf1 - bpf2) * 1.6f * clickEnv;
-
-            // 2. Heavy Palm-Muted String Body:
-            // Fast downward pitch detuning as palm mutes string against bridge
-            float pitchDrop = 1.0f - 0.28f * (1.0f - std::exp(-t * 45.0f));
-            float freq1 = f0 * pitchDrop;
-            // Dissonant minor second beat frequency (audible sour clash)
-            float freq2 = f0 * 1.05946f * pitchDrop;
-            // Tritone disharmonic string buzz
-            float freq3 = f0 * 1.4142f * pitchDrop;
-            // High metallic fret wire scrape
-            float freq4 = f0 * 2.82f;
-
-            phase1 += (2.0f * 3.14159265f * freq1) / (float)RATE;
-            phase2 += (2.0f * 3.14159265f * freq2) / (float)RATE;
-            phase3 += (2.0f * 3.14159265f * freq3) / (float)RATE;
-            phase4 += (2.0f * 3.14159265f * freq4) / (float)RATE;
-
-            float envBody   = std::exp(-t * 18.0f);
-            float envRattle = std::exp(-t * 36.0f);
-
-            // Raw physical synthesis
-            float raw = std::sin(phase1) * 0.55f * envBody
-                      + std::sin(phase2) * 0.35f * envBody
-                      + std::sin(phase3) * 0.25f * envRattle
-                      + std::sin(phase4) * 0.18f * envRattle
-                      + pickClick * 0.75f;
-
-            // 3. Authentic High-Gain Tube Overdrive Saturation (Marshall JCM amp clipping)
-            float driven = raw * 2.1f;
-            float saturated = std::clamp(driven - 0.16f * (driven * driven * driven), -1.0f, 1.0f);
-
-            // 4. Loud, punchy amplitude (±28,500 for unmistakable prominence in the mix!)
-            int pcm = (int)(saturated * 28500.0f);
-            g_flubBank[v][i] = (short)std::clamp(pcm, -32000, 32000);
-        }
-    }
-}
+// The game thread owns the settings and passes only the requested action
+// to the mixer. Settings previews leave the saved playback mode alone.
+static_assert(RATE == miss::rate, "miss sample rate must match the mixer");
+static miss::PickSound g_pick;
+static std::atomic<int> g_pickRequest{0}, g_previewRequest{0};
+static std::atomic<bool> g_guitarDip{false};
 
 // ============================================================================
 // STADIUM CROWD CHEERING & APPLAUSE SYNTHESIZER (POST-SONG FINALE)
@@ -4535,7 +4469,7 @@ static riff::Input g_input;
 
 static void saveUserSettings() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff2_settings.ini", "wb");
+    FILE* f = fopen("/data/GH/riff3_settings.ini", "wb");
     if (!f) return;
     fprintf(f, "highway_theme=%d\n", fretboardTheme);
     fprintf(f, "random_highway=%d\n", g_randomHighwayEachSong ? 1 : 0);
@@ -4550,7 +4484,7 @@ static void saveUserSettings() {
     fprintf(f, "song_mp4_priority=%d\n", g_songSpecificMp4Priority ? 1 : 0);
     fprintf(f, "selected_bg_idx=%d\n", g_selectedBgDropdownIdx);
     fprintf(f, "selected_bg_path=%s\n", g_selectedBgUserPath.c_str());
-    fprintf(f, "flub_sound=%d\n", g_flubSoundEnabled ? 1 : 0);
+    fprintf(f, "miss_mode=%d\npick_volume=%d\n", g_missMode, g_pickVolume);
     fprintf(f, "bot_autoplay=%d\n", g_botAutoplay.load() ? 1 : 0);
     fprintf(f, "song_browser_style=%d\n", g_songBrowserStyle);
     for (int s = 0; s < NUM_COLOR_SLOTS; s++) {
@@ -4565,7 +4499,8 @@ static void saveUserSettings() {
 }
 
 static void loadUserSettings() {
-    FILE* f = fopen("/data/GH/riff2_settings.ini", "rb");
+    FILE* f = fopen("/data/GH/riff3_settings.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff2_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff_settings.ini", "rb"); // import R1, never write to it
     if (!f) {
         recomputeThemeColorsFromHsv();
@@ -4593,7 +4528,9 @@ static void loadUserSettings() {
         else if (k == "song_mp4_priority") g_songSpecificMp4Priority = (val != 0);
         else if (k == "selected_bg_idx") g_selectedBgDropdownIdx = std::max(0, val);
         else if (k == "selected_bg_path") g_selectedBgUserPath = vStr;
-        else if (k == "flub_sound") g_flubSoundEnabled = (val != 0);
+        else if (k == "miss_mode") g_missMode = std::clamp(val, 0, miss::ModeCount - 1);
+        else if (k == "pick_volume") g_pickVolume = std::clamp(val, 0, 100);
+        else if (k == "flub_sound") g_missMode = val ? miss::Auto : miss::Off;
         else if (k == "bot_autoplay") g_botAutoplay.store(val != 0);
         else if (k == "song_browser_style") g_songBrowserStyle = std::clamp(val, 0, 1);
         else if (k.rfind("slot_h_", 0) == 0) {
@@ -4634,6 +4571,8 @@ static double songTime() {
 
 static void requestSeekSec(double targetSec) {
     int64_t frame = (int64_t)(targetSec * RATE);
+    g_guitarDip.store(false);
+    g_pickRequest.store(0);
     g_seekRequestFrame.store(frame);
 }
 
@@ -4646,14 +4585,10 @@ static void* audioThread(void*) {
     static short silence[GRAIN * 2];
     static short pcmBuf[GRAIN * 2];
     static short stemBuf[GRAIN * 2];
-    int lastHandledFlubSeq = 0;
-    int activeFlubVariant = 0;
-    int activeFlubPos = FLUB_FRAMES;
+    miss::GuitarGain guitarGain;
+    int lastState = -1;
     int lastHandledCheerSeq = 0;
     int activeCheerPos = CHEER_FRAMES;
-    int singleTrackLowL = 0, singleTrackLowR = 0;
-    int singleTrackHighLpL = 0, singleTrackHighLpR = 0;
-    int singleTrackDuckEnv = 0; // 0 = 100% normal volume, 256 = full guitar-band ducking
 
     while (!g_appQuitRequested.load()) {
         int state = g_appState.load();
@@ -4673,15 +4608,15 @@ static void* audioThread(void*) {
             pthread_mutex_unlock(&g_vorbisMutex);
         }
 
-        // Check if gameplay or settings preview triggered a new Guitar Hero miss flub sound
-        int curFlubSeq = g_flubTriggerSeq.load();
-        if (curFlubSeq != lastHandledFlubSeq) {
-            lastHandledFlubSeq = curFlubSeq;
-            if (g_flubSoundEnabled) {
-                activeFlubVariant = (curFlubSeq & 0x7FFFFFFF) % NUM_FLUB_VARIANTS;
-                activeFlubPos = 0;
-            }
+        if (state != lastState || seekTarget != -999999999LL) {
+            lastState = state;
+            guitarGain = {};
+            g_pick.stop();
         }
+        const int cue = g_pickRequest.exchange(0);
+        const int preview = g_previewRequest.exchange(0);
+        if (state == STATE_PLAYING && cue) g_pick.start(cue);
+        if (state == STATE_SETTINGS && preview) g_pick.start(preview);
 
         // Check if song completion triggered the stadium crowd cheer & applause
         int curCheerSeq = g_cheerTriggerSeq.load();
@@ -4693,7 +4628,7 @@ static void* audioThread(void*) {
         short* outPtr = silence;
         if (state == STATE_PLAYING) {
             int64_t pos = g_submitted.load();
-            bool muteGuitar = g_guitarStemMuted.load();
+            const bool dip = g_guitarDip.load();
             if (pos >= 0 && pos < g_totalFrames) {
                 pthread_mutex_lock(&g_vorbisMutex);
                 if (g_numAudioStems == 1) {
@@ -4701,67 +4636,19 @@ static void* audioThread(void*) {
                     if (got < GRAIN) {
                         memset(pcmBuf + got * 2, 0, (size_t)(GRAIN - got) * 2 * sizeof(short));
                     }
-                    // 3-Band Frequency-Selective Guitar Ducking + Smooth Auto-Bounce Envelope for Single-Track (.opus / .ogg):
-                    // Keeps Bass/Kick (< 280 Hz) at ~85% and High Hat/Air (> 3.5 kHz) at ~60% so the backing band never
-                    // dies, while carving out the Guitar Mid-Band (280 Hz - 3.5 kHz) down to 12% during the 0.55s miss
-                    // window and smoothly gliding back to 100% volume when muteGuitar clears or a note is hit!
-                    for (int f = 0; f < GRAIN; f++) {
-                        if (muteGuitar) {
-                            if (singleTrackDuckEnv < 256) singleTrackDuckEnv = std::min(256, singleTrackDuckEnv + 4);
-                        } else {
-                            if (singleTrackDuckEnv > 0) singleTrackDuckEnv = std::max(0, singleTrackDuckEnv - 1);
-                        }
-
-                        int inL = (int)pcmBuf[f * 2];
-                        int inR = (int)pcmBuf[f * 2 + 1];
-
-                        // Low-pass @ ~280 Hz (extracts bass guitar & kick drum)
-                        singleTrackLowL += ((inL - singleTrackLowL) * 9) >> 8;
-                        singleTrackLowR += ((inR - singleTrackLowR) * 9) >> 8;
-
-                        // Low-pass @ ~3.5 kHz (separates mid-range electric guitar body from high cymbals)
-                        singleTrackHighLpL += ((inL - singleTrackHighLpL) * 96) >> 8;
-                        singleTrackHighLpR += ((inR - singleTrackHighLpR) * 96) >> 8;
-
-                        if (singleTrackDuckEnv > 0) {
-                            int lowL = singleTrackLowL;
-                            int lowR = singleTrackLowR;
-                            int midL = singleTrackHighLpL - lowL;
-                            int midR = singleTrackHighLpR - lowR;
-                            int hiL  = inL - singleTrackHighLpL;
-                            int hiR  = inR - singleTrackHighLpR;
-
-                            // When ducked (env=256): Bass=85% (218/256), Guitar Mids=12% (30/256), Highs=58% (148/256)
-                            int duckedL = ((lowL * 218) + (midL * 30) + (hiL * 148)) >> 8;
-                            int duckedR = ((lowR * 218) + (midR * 30) + (hiR * 148)) >> 8;
-
-                            int outL = ((inL * (256 - singleTrackDuckEnv)) + (duckedL * singleTrackDuckEnv)) >> 8;
-                            int outR = ((inR * (256 - singleTrackDuckEnv)) + (duckedR * singleTrackDuckEnv)) >> 8;
-                            pcmBuf[f * 2]     = (short)std::clamp(outL, -32768, 32767);
-                            pcmBuf[f * 2 + 1] = (short)std::clamp(outR, -32768, 32767);
-                        }
-                    }
+                    // A full song mix never gets filtered or attenuated.
                     outPtr = pcmBuf;
                 } else if (g_numAudioStems > 1) {
                     memset(pcmBuf, 0, sizeof(pcmBuf));
-                    bool anyDedicatedGuitarStem = false;
-                    for (int s = 0; s < g_numAudioStems; s++) {
-                        if (g_isGuitarStem[s]) { anyDedicatedGuitarStem = true; break; }
-                    }
-                    for (int s = 0; s < g_numAudioStems; s++) {
+                    for (int s = 0; s < g_numAudioStems; ++s) {
                         int got = g_audioStems[s].read48kStereoFrames(stemBuf, GRAIN);
-                        int count = got * 2;
-                        // Authentic Guitar Hero 3 / Clone Hero guitar stem muting: 0 gain on guitar stem while muted!
-                        int gainNum = 3;
-                        if (muteGuitar) {
-                            if (g_isGuitarStem[s]) gainNum = 0;
-                            else if (!anyDedicatedGuitarStem) gainNum = 1;
-                        }
-                        for (int i = 0; i < count; i++) {
-                            int sum = (int)pcmBuf[i] + ((int)stemBuf[i] * gainNum) / 4;
-                            if (sum > 32767) sum = 32767;
-                            else if (sum < -32768) sum = -32768;
-                            pcmBuf[i] = (short)sum;
+                        for (int f = 0; f < got; ++f) {
+                            int gain = s == g_guitarIndex ? guitarGain.step(dip) : 2 * miss::GuitarGain::full;
+                            for (int channel = 0; channel < 2; ++channel) {
+                                int i = 2 * f + channel;
+                                int sum = pcmBuf[i] + miss::GuitarGain::sample(stemBuf[i], gain);
+                                pcmBuf[i] = short(std::clamp(sum, -32768, 32767));
+                            }
                         }
                     }
                     outPtr = pcmBuf;
@@ -4771,19 +4658,12 @@ static void* audioThread(void*) {
             g_submitted.store(pos + GRAIN);
         }
 
-        // Mix active Guitar Hero Fretboard Flub Sound into 48kHz output buffer
-        if (activeFlubPos < FLUB_FRAMES) {
+        if (g_pick.active()) {
             if (outPtr == silence) {
                 memset(pcmBuf, 0, sizeof(pcmBuf));
                 outPtr = pcmBuf;
             }
-            for (int f = 0; f < GRAIN && activeFlubPos < FLUB_FRAMES; f++, activeFlubPos++) {
-                int flubSample = (int)g_flubBank[activeFlubVariant][activeFlubPos];
-                int L = (int)outPtr[f * 2]     + flubSample;
-                int R = (int)outPtr[f * 2 + 1] + flubSample;
-                outPtr[f * 2]     = (short)std::clamp(L, -32768, 32767);
-                outPtr[f * 2 + 1] = (short)std::clamp(R, -32768, 32767);
-            }
+            g_pick.mix(outPtr, GRAIN);
         }
 
         // Mix active Stadium Crowd Cheering & Applause (plays during song finish & into Results screen)
@@ -4910,11 +4790,11 @@ static bool startSongSession(const SongEntry& se, int diffIdx, double customStar
     pthread_mutex_lock(&g_vorbisMutex);
     for (int s = 0; s < MAX_AUDIO_STEMS; s++) {
         g_audioStems[s].close();
-        g_isGuitarStem[s] = false;
     }
+    g_guitarIndex = -1;
     g_numAudioStems = 0;
     g_silentClockFallback = false;
-    g_guitarStemMuted.store(false);
+    g_guitarDip.store(false);
 
     uint64_t maxSamples = 0;
     std::vector<std::string> stems = se.audioStemPaths;
@@ -4928,10 +4808,7 @@ static bool startSongSession(const SongEntry& se, int diffIdx, double customStar
         if (g_audioStems[g_numAudioStems].open(stems[i])) {
             uint64_t len = g_audioStems[g_numAudioStems].totalSamples48k;
             if (len > maxSamples) maxSamples = len;
-            std::string lowerPath = stems[i];
-            for (char& c : lowerPath) c = (char)std::tolower((unsigned char)c);
-            g_isGuitarStem[g_numAudioStems] = (lowerPath.find("guitar") != std::string::npos ||
-                                               lowerPath.find("rhythm") != std::string::npos);
+            if (miss::isGuitar(stems[i], se.prefix)) g_guitarIndex = g_numAudioStems;
             g_numAudioStems++;
         }
     }
@@ -4943,13 +4820,13 @@ static bool startSongSession(const SongEntry& se, int diffIdx, double customStar
             std::string cand = se.dir + se.prefix + fbName;
             if (fileExists(cand) && g_audioStems[0].open(cand)) {
                 maxSamples = g_audioStems[0].totalSamples48k;
-                g_isGuitarStem[0] = false;
                 g_numAudioStems = 1;
                 break;
             }
         }
     }
 
+    if (g_numAudioStems < 2) g_guitarIndex = -1;
     Chart loaded;
     std::string used;
     if (!loadAnySongChartInDir(se, diffIdx, loaded, &used) || loaded.notes.empty()) {
@@ -5109,7 +4986,7 @@ int main() {
     if (!videoInit()) { for (;;) sceKernelUsleep(1000000); }
     sceSystemServiceHideSplashScreen();
 
-    initGuitarFlubSounds();
+    g_pick.init();
     initCrowdCheerSound();
     applyControllerPreset(3);
     loadUserSettings();
@@ -5130,7 +5007,6 @@ int main() {
 
     Chart chart;
     Game g;
-    int prevGameFlubEvents = 0;
 
     int selectedSong = 0;
     int selectedDiff = 2; // Default to HARD (0=EASY, 1=MEDIUM, 2=HARD, 3=EXPERT)
@@ -5705,20 +5581,19 @@ int main() {
                             scanBannerTimer = 150;
                             snprintf(scanBannerText, sizeof(scanBannerText), "STADIUM OVATION CHEER: ACTIVE (DRAGON-STUDIO)");
                         }
-                    } else if (settingsCursor == 2) { // 3. Guitar Miss & Overstrum Flub Sound
+                    } else if (settingsCursor == 2) {
+                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
+                            int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
+                            g_missMode = (g_missMode + miss::ModeCount + dir) % miss::ModeCount;
+                            saveUserSettings();
+                        }
+                    } else if (settingsCursor == 3) {
                         if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
-                            g_flubSoundEnabled = !g_flubSoundEnabled;
-                            saveUserSettings();
-                        } else if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                            g_flubSoundEnabled = true;
-                            g_flubTriggerSeq.fetch_add(1);
+                            int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
+                            g_pickVolume = std::clamp(g_pickVolume + 5 * dir, 0, 100);
                             saveUserSettings();
                         }
-                    } else if (settingsCursor == 3) { // 4. Flub Audio Audition & Test
-                        if ((pressed & (ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
-                            g_flubSoundEnabled = true;
-                            g_flubTriggerSeq.fetch_add(1);
-                        }
+                        if (pressed & ORBIS_PAD_BUTTON_CROSS) g_previewRequest.store(g_pickVolume);
                     } else if (settingsCursor == 4) { // 5. Rescan Songs & Audio Stems
                         if (pressed & ORBIS_PAD_BUTTON_CROSS) {
                             catalog = discoverSongs();
@@ -6076,8 +5951,8 @@ int main() {
                         const char* audioLabels[6] = {
                             "1. Audio Latency Calibration Offset",
                             "2. Stadium Crowd Cheering Audio (Finale)",
-                            "3. Guitar Miss & Overstrum Flub Sound",
-                            "4. Flub Audio Audition & Test",
+                            "3. Miss Feedback",
+                            "4. Soft Pick Volume",
                             "5. Rescan Songs & User Videos in /data/GH",
                             "6. Hit Timing"
                         };
@@ -6090,10 +5965,14 @@ int main() {
                         } else if (r == 1) {
                             drawTextHDRight(fb, 1334, textY, "< ON (HIGH FIDELITY APPLAUSE) >", C(52, 211, 153), false, 560);
                         } else if (r == 2) {
-                            drawTextHDRight(fb, 1334, textY, g_flubSoundEnabled ? "< ON (GUITAR HERO FLUBS) >" : "< OFF (SILENT MISS) >",
-                                            g_flubSoundEnabled ? C(52, 211, 153) : C(148, 163, 184), false, 560);
+                            const char* modes[miss::ModeCount] = {
+                                "< AUTO (GUITAR OR PICK) >", "< SOFT PICK >", "< GUITAR ONLY >", "< OFF >"
+                            };
+                            drawTextHDRight(fb, 1334, textY, modes[g_missMode], g_themeTrimSecondary, false, 560);
                         } else if (r == 3) {
-                            drawTextHDRight(fb, 1334, textY, "[PRESS X TO AUDITION FLUB SFX]", C(250, 204, 21), false, 560);
+                            char volume[48];
+                            snprintf(volume, sizeof(volume), "< %d%% >   [X] PREVIEW", g_pickVolume);
+                            drawTextHDRight(fb, 1334, textY, volume, g_themeTrimSecondary, false, 560);
                         } else if (r == 4) {
                             drawTextHDRight(fb, 1334, textY, "[PRESS X TO RESCAN STORAGE]", g_themeTrimPrimary, false, 560);
                         } else if (r == 5) {
@@ -8096,7 +7975,6 @@ int main() {
                     }
                     showDiffModal = false;
                     startSongSession(launchedSong, selectedDiff, customStart, chart, g);
-                    prevGameFlubEvents = 0;
                     pauseSectionCursor = 0;
                     cachedSectionIdx = 0;
                     flip();
@@ -9059,7 +8937,6 @@ int main() {
                 if (!catalog.empty()) {
                     songOutroFrames = 0;
                     startSongSession(catalog[selectedSong], selectedDiff, 0.0, chart, g);
-                    prevGameFlubEvents = 0;
                     cachedSectionIdx = 0;
                 }
                 flip();
@@ -9085,7 +8962,6 @@ int main() {
                     if (!catalog.empty()) {
                         songOutroFrames = 0;
                         startSongSession(catalog[selectedSong], selectedDiff, 0.0, chart, g);
-                        prevGameFlubEvents = 0;
                         cachedSectionIdx = 0;
                     }
                     flip();
@@ -9293,6 +9169,24 @@ int main() {
                 }
             }
 
+            // Use successful, required manual strums so held HOPOs and
+            // autoplay cannot bias the result towards an early or perfect hit.
+            if (g.timing.count) {
+                const auto& t = g.timing;
+                const int median = t.median();
+                char summary[96], detail[128];
+                if (median == 0)
+                    snprintf(summary, sizeof(summary), "%d STRUMS    /    MEDIAN ON TIME", t.count);
+                else
+                    snprintf(summary, sizeof(summary), "%d STRUMS    /    MEDIAN %d ms %s",
+                             t.count, std::abs(median), median < 0 ? "EARLY" : "LATE");
+                snprintf(detail, sizeof(detail), "%d EARLY      %d WITHIN 15 ms      %d LATE",
+                         t.early, t.count - t.early - t.late, t.late);
+                drawLiquidGlassBox(fb, 90, 863, 1740, 104, 18, themeCardFill, g_themeTrimPrimary, 192, 2);
+                drawTextHDCentered(fb, W/2, 880, summary, g_themeTrimSecondary, false, 1660);
+                drawTextHDCentered(fb, W/2, 922, detail, g_themeFontPrimary, false, 1660);
+            }
+
             // Floating Translucent Glass Footer Dock
             drawLiquidGlassBox(fb, 24, H - 62, W - 48, 52, 16,
                                themeGlassBase, g_themeTrimPrimary, 195, 2);
@@ -9315,6 +9209,9 @@ int main() {
             if (pressed & ORBIS_PAD_BUTTON_OPTIONS) {
                 pauseCursor = 0;
                 g.clearInput();
+                g.feedback = {};
+                g_guitarDip.store(false);
+                g_pickRequest.store(0);
                 g_appState.store(STATE_PAUSED);
                 state = STATE_PAUSED;
             } else {
@@ -9364,17 +9261,14 @@ int main() {
                 g_tail.store(t);
                 g.update(now, held, g_tapMode.load(), whammyAmt);
 
-                // Sync Guitar Hero miss/overstrum flub sound & guitar stem muting to audio thread
-                g_guitarStemMuted.store(g.guitarMuted);
-                if (g.flubEvents > prevGameFlubEvents) {
-                    prevGameFlubEvents = g.flubEvents;
-                    g_flubTriggerSeq.fetch_add(1);
-                }
+                auto action = miss::dispatch(g.feedback, now, g_missMode, g_pickVolume, g_guitarIndex >= 0);
+                if (action.pickPercent) g_pickRequest.store(action.pickPercent);
+                g_guitarDip.store(action.dip);
 
                 double lastNoteEnd = chart.notes.empty() ? 180.0 : (chart.notes.back().time + chart.notes.back().sustain + 1.8);
                 double streamEnd = (double)g_totalFrames / RATE + 0.5;
                 if (now > std::min(lastNoteEnd, streamEnd)) {
-                    g_guitarStemMuted.store(false);
+                    g_guitarDip.store(false);
                     if (songOutroFrames == 0) {
                         // Trigger stadium crowd cheer & applause on song completion!
                         g_cheerTriggerSeq.fetch_add(1);
@@ -9423,7 +9317,6 @@ int main() {
                     selectedDiff = (selectedDiff + delta) % 4;
                     if (!catalog.empty()) {
                         startSongSession(catalog[selectedSong], selectedDiff, std::max(0.0, now - 1.5), chart, g);
-                        prevGameFlubEvents = 0;
                         cachedSectionIdx = 0;
                     }
                     flip();
@@ -9450,7 +9343,6 @@ int main() {
                         double targetSec = std::max(0.0, chart.sections[pauseSectionCursor].time - 1.5);
                         g.seekTo(targetSec);
                         requestSeekSec(targetSec);
-                        prevGameFlubEvents = g.flubEvents;
                         cachedSectionIdx = 0;
                         g_tail.store(g_head.load());
                         g_appState.store(STATE_PLAYING);
@@ -9470,12 +9362,11 @@ int main() {
                     } else if (pauseCursor == 1) {
                         if (!catalog.empty()) {
                             startSongSession(catalog[selectedSong], selectedDiff, 0.0, chart, g);
-                            prevGameFlubEvents = 0;
                             cachedSectionIdx = 0;
                         }
                     } else if (pauseCursor == 7) {
                         showDiffModal = false;
-                        g_guitarStemMuted.store(false);
+                        g_guitarDip.store(false);
                         ensureMenuBackdropVideoOpen(true);
                         g_appState.store(STATE_TRACKLIST);
                         flip();
