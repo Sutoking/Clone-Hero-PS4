@@ -1,35 +1,43 @@
-# Clone Hero PS4 • Riffmaster R3
+# Clone Hero PS4 • Riffmaster R4
 
-R3 adds constant highway speed, quieter miss feedback and a results summary for strum timing to [R2](https://github.com/Sutoking/Clone-Hero-PS4/tree/716fedb801c722b6af7c5b5a4688cae18e17aeeb). This fork of [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4) supports the PlayStation PDP Riffmaster. R3 has been cross-compiled and tested on a development host. Frame pacing, latency and audio levels still need a playthrough on a physical console.
+R4 replaces the soft pick in [R3](https://github.com/Sutoking/Clone-Hero-PS4/tree/598756316cbdfb2a3ace51c7def86b9ace93ea41) with six short electric guitar sounds and a configurable cooldown. Highway motion, hit windows and scoring stay the same. This fork of [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4) supports the PlayStation PDP Riffmaster. R4 was cross-compiled and tested on a development host. Console audio levels, frame pacing and latency still need a hardware playthrough.
 
 ## Try it on a PS4
 
 1. Set the guitar's switch beside the charging port to **PS4**, insert its USB receiver and press the PS button. Check that the guitar controls the dashboard.
-2. Install `CloneHero-Riffmaster-1.63-R3.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R3**. Its title ID is `RIFM01632`. If you see a prompt to replace your original game, cancel and check the filename.
+2. Install `CloneHero-Riffmaster-1.63-R4.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R4**. Its title ID is `RIFM01633`. If you see a prompt to replace your original game, cancel and check the filename.
 3. Press **Options** on the title screen to enter **Input Test**. A DualShock 4 works for this too. Set the controller down after entering the test so its buttons don't confuse the readings.
 4. Press each fret on both rows. The corresponding G, R, Y, B and O boxes should light. Hold green and orange together, then strum once down and once up. Both counters should increase by one. Release everything and check that no fret stays lit.
 5. Press **Options** to leave the test. Select Quickplay with green, choose a song and verify the same notes in play. The default preset requires strumming. Red goes back in menus. Options pauses during a song.
 
-R3 installs alongside R2 (`RIFM01631`) and R1 (`RIFM01630`). All three share songs and backgrounds. R3 writes settings to `/data/GH/riff3_settings.ini` and scores to `/data/GH/riff3_stats.ini`. With no R3 settings file, it reads your R2 settings, falling back to R1. Your calibration, highway speed and control bindings carry over. If you turned off miss sounds in a previous build, R3 honors that choice.
+R4 installs alongside R3 (`RIFM01632`), R2 (`RIFM01631`) and R1 (`RIFM01630`). They share songs and backgrounds. R4 writes its own settings to `/data/GH/riff4_settings.ini` and scores to `/data/GH/riff4_stats.ini`. On first launch it looks for settings from R3, then R2, then R1. It preserves calibration, control bindings, highway speed and feedback mode. R3's 25% pick level becomes 65% for the new guitar. Other R3 volume values carry over, including zero.
 
-## Changes in R3
+## Miss feedback in R4
 
-**Highway motion.** R2's projection accelerated the notes as they approached the strike line. R3 keeps the depth fade and lane perspective but moves the centres, beat lines, sustain ends and gem radii linearly with song time. At Expert 100%, a gem travels 683 vertical pixels in 1.30 seconds. That works out to 8.76 pixels per frame at a steady 60 Hz. On a slow highway a missed note stays visible as it travels beyond the targets. Section jumps now skip notes whose hit windows have already closed.
+Try **Settings → Audio / Timing**. Start with **Auto**, **65%** and **500 ms**. If a long run of misses gets distracting, increase the cooldown to 750 ms. If a single miss gets buried, raise the volume.
 
-**Miss feedback.** Open **Settings → Audio / Timing → Miss Feedback**. Left and right switch modes. Under **Soft Pick Volume**, left and right adjust by 5 percentage points and Cross previews the sound without changing modes. The default is 25%.
+- **Miss Guitar Volume** changes in 5% steps. Press **Cross** to preview one sound at the current volume. This works in any mode.
+- **Miss Sound Cooldown** ranges from 300 to 1,000 ms in 50 ms steps. Press **Cross** to reset it to 500 ms. A miss or overstrum during the cooldown still counts for scoring. It neither resets the timer nor queues a sound. Once the timer expires, the next error can play a sound even during a long run of misses.
+- **Miss Feedback** controls which parts of the mix change. Use left and right to select a mode.
 
 | Mode | Separate guitar and backing tracks | Single mix or no separate guitar |
 | --- | --- | --- |
-| Auto (default) | Brief guitar fade | Soft pick |
-| Soft Pick | Soft pick | Soft pick |
-| Guitar Only | Brief guitar fade | No audio change |
+| Auto (default) | Guitar sound and brief guitar fade | Guitar sound |
+| Guitar FX Only | Guitar sound | Guitar sound |
+| Stem Fade Only | Brief guitar fade | No audio change |
 | Off | No audio change | No audio change |
 
-The fade lowers just the guitar by up to 6 dB, then recovers after 150 ms or on the next hit. The pick lasts 65 ms. A run of misses triggers one cue. Another cue requires a successful hit or a gap of at least 650 ms between errors, with at least 320 ms between cues. Scoring still counts every miss and overstrum. The game identifies the guitar by the stem filename and leaves the full mix and other stems alone.
+The six sounds include string bends, a fret slip and slightly detuned pairs of notes. The game synthesizes them once at startup. It shuffles all six before repeating any and avoids an immediate repeat when it reshuffles. Each play varies pitch and strength slightly. The mixer uses the recent music level to set the volume at the start of each sound, then holds it steady for the bend. The pitch is independent of the song's key.
+
+On songs with a dedicated guitar track, Auto and Stem Fade Only lower just that track by up to 6 dB. It starts recovering after 150 ms or when you land the next hit, whichever comes first.
+
+## Highway and timing
+
+**Highway motion.** R2's projection accelerated the notes as they approached the strike line. R3 keeps the depth fade and lane perspective but moves the centres, beat lines, sustain ends and gem radii linearly with song time. At Expert 100%, a gem travels 683 vertical pixels in 1.30 seconds. That works out to 8.76 pixels per frame at a steady 60 Hz. On a slow highway a missed note stays visible as it travels beyond the targets. Section jumps now skip notes whose hit windows have already closed.
 
 **Strum timing.** The results screen shows the median offset and counts successful required strums as early, within 15 ms or late. The time comes from the strum itself, even for a chord completed during fret grace. HOPOs, taps, All-Taps and bot hits are excluded. This is a summary of the hits you landed. It cannot isolate TV latency from your playing or the chart offset. Compare several familiar charts before changing calibration.
 
-## Tuning R3
+## Tuning R4
 
 Start with a familiar Expert track at 100% speed, Standard timing and **All-Taps off**. Leave calibration where it was for the first comparison. Change one setting at a time.
 
@@ -93,6 +101,7 @@ The input worker polls independently of the 512-sample audio buffer. Separate US
 The upstream 1.63 tag points to a tree whose build version is 1.22. This branch imports the separate [1.63 release source archive](https://github.com/rieuxmin/Clone-Hero-PS4/releases/tag/1.63) before the Riffmaster changes.
 
 - Source archive SHA-256 `dbe165cad12f55816b613c25e73bf42c0052a0b155248c7dcf876189e4840059`
+- R4 test PKG SHA-256 `079622a0d078b50a9b0f1a279b0f7d035d8bbb311121f9c14867da60a8e4d9b5` (7,929,856 bytes).
 - R3 test PKG SHA-256 `51bc87d287aca1de5af66859c3d4a14bf2c8aaf0935057df2911fb3ad7555e80` (7,798,784 bytes).
 - R2 test PKG SHA-256 `3e995767c17817eb5f97e9c57001bdf8efd718cdf7f43a5b50f5dd91c20f7c1c` (7,798,784 bytes).
 - R1 test PKG SHA-256 `08146e1465581aec780cce688d41f20c8dec5a9add15dba9111966705a387beb` (7,733,248 bytes). Timestamps and fetched dependencies can change future hashes.
@@ -104,10 +113,10 @@ export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 ./tests/run.sh
 ./build_pkg.sh
-"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R3.pkg
+"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R4.pkg
 ```
 
-The host tests use real OpenOrbis types and simulated device calls. They exercise all 1,024 two-row fret combinations, invalid reports, both strum directions, tilt hysteresis, nine notes in the scoring engine, multiple users, reconnects, native and USB selection, timeout cleanup and a busy USB interface. R2 adds tests for timing boundaries, strum grace, HOPO chains, taps, real file parsing, tempo changes and the highway projection at every speed setting. R3 adds velocity checks for all five lanes and 64 difficulty/speed combinations, audio envelope and headroom tests, missed-run suppression, section jumps and manual timing statistics. The R3 package passed 29 package checks. Its 25 non-metadata files matched the staging files after extraction. These checks cannot establish boot or hardware compatibility.
+The host tests use real OpenOrbis types and simulated device calls. They exercise all 1,024 two-row fret combinations, invalid reports, both strum directions, tilt hysteresis, nine notes in the scoring engine, multiple users, reconnects, native and USB selection, timeout cleanup and a busy USB interface. R2 adds tests for timing boundaries, strum grace, HOPO chains, taps, real file parsing, tempo changes and the highway projection at every speed setting. R3 adds velocity checks for all five lanes and 64 difficulty/speed combinations, section jumps and manual timing statistics. R4 tests cover all 15 cooldown settings, mixed and separate tracks, all six guitar sounds, shuffling, pitch and level variation, gain, headroom and stopping playback. The R4 package passed 29 package checks. Its 25 non-metadata files matched the staging files after extraction. These checks cannot establish boot or hardware compatibility.
 
 ### Input references
 

@@ -1126,7 +1126,8 @@ static uint32_t g_themeHighwayTint   = 0xFF1E293Bu;
 static uint32_t g_themeReceptorGlow  = 0xFF38BDF8u;
 
 static int g_missMode = miss::Auto;
-static int g_pickVolume = miss::defaultVolume;
+static int g_missVolume = miss::defaultVolume;
+static int g_missCooldown = miss::defaultCooldown;
 static int  g_songBrowserStyle   = 1; // 1 = Netflix/Stremio App-Tile Grid, 0 = Original Classic Wheel List
 
 static uint32_t hsvToRgbCol(int hDeg, int sPct, int vPct) {
@@ -3256,7 +3257,7 @@ static int64_t g_playSeqCounter = 1;
 
 static void loadSongPlayStats() {
     g_songStatsMap.clear();
-    FILE* f = fopen("/data/GH/riff3_stats.ini", "rb");
+    FILE* f = fopen("/data/GH/riff4_stats.ini", "rb");
     if (!f) return;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
@@ -3291,7 +3292,7 @@ static void loadSongPlayStats() {
 
 static void saveSongPlayStats() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff3_stats.ini", "wb");
+    FILE* f = fopen("/data/GH/riff4_stats.ini", "wb");
     if (!f) return;
     for (const auto& kv : g_songStatsMap) {
         if (kv.second.playCount > 0 || kv.second.lastPlayedSeq > 0 || kv.second.bestScore > 0) {
@@ -4310,8 +4311,8 @@ static bool g_silentClockFallback = false;
 // The game thread owns the settings and passes only the requested action
 // to the mixer. Settings previews leave the saved playback mode alone.
 static_assert(RATE == miss::rate, "miss sample rate must match the mixer");
-static miss::PickSound g_pick;
-static std::atomic<int> g_pickRequest{0}, g_previewRequest{0};
+static miss::GuitarSound g_missSound;
+static std::atomic<int> g_missRequest{0}, g_previewRequest{0};
 static std::atomic<bool> g_guitarDip{false};
 
 // ============================================================================
@@ -4469,7 +4470,7 @@ static riff::Input g_input;
 
 static void saveUserSettings() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff3_settings.ini", "wb");
+    FILE* f = fopen("/data/GH/riff4_settings.ini", "wb");
     if (!f) return;
     fprintf(f, "highway_theme=%d\n", fretboardTheme);
     fprintf(f, "random_highway=%d\n", g_randomHighwayEachSong ? 1 : 0);
@@ -4484,7 +4485,8 @@ static void saveUserSettings() {
     fprintf(f, "song_mp4_priority=%d\n", g_songSpecificMp4Priority ? 1 : 0);
     fprintf(f, "selected_bg_idx=%d\n", g_selectedBgDropdownIdx);
     fprintf(f, "selected_bg_path=%s\n", g_selectedBgUserPath.c_str());
-    fprintf(f, "miss_mode=%d\npick_volume=%d\n", g_missMode, g_pickVolume);
+    fprintf(f, "miss_mode=%d\nmiss_volume=%d\nmiss_cooldown_ms=%d\n",
+            g_missMode, g_missVolume, g_missCooldown);
     fprintf(f, "bot_autoplay=%d\n", g_botAutoplay.load() ? 1 : 0);
     fprintf(f, "song_browser_style=%d\n", g_songBrowserStyle);
     for (int s = 0; s < NUM_COLOR_SLOTS; s++) {
@@ -4499,7 +4501,8 @@ static void saveUserSettings() {
 }
 
 static void loadUserSettings() {
-    FILE* f = fopen("/data/GH/riff3_settings.ini", "rb");
+    FILE* f = fopen("/data/GH/riff4_settings.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff3_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff2_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff_settings.ini", "rb"); // import R1, never write to it
     if (!f) {
@@ -4529,7 +4532,10 @@ static void loadUserSettings() {
         else if (k == "selected_bg_idx") g_selectedBgDropdownIdx = std::max(0, val);
         else if (k == "selected_bg_path") g_selectedBgUserPath = vStr;
         else if (k == "miss_mode") g_missMode = std::clamp(val, 0, miss::ModeCount - 1);
-        else if (k == "pick_volume") g_pickVolume = std::clamp(val, 0, 100);
+        else if (k == "miss_volume") g_missVolume = std::clamp(val, 0, 100);
+        else if (k == "miss_cooldown_ms") g_missCooldown = std::clamp(val, miss::minCooldown, miss::maxCooldown);
+        // Keep R3 mute and custom choices. Its 25% factory level was for the old pick.
+        else if (k == "pick_volume" && val != 25) g_missVolume = std::clamp(val, 0, 100);
         else if (k == "flub_sound") g_missMode = val ? miss::Auto : miss::Off;
         else if (k == "bot_autoplay") g_botAutoplay.store(val != 0);
         else if (k == "song_browser_style") g_songBrowserStyle = std::clamp(val, 0, 1);
@@ -4572,7 +4578,7 @@ static double songTime() {
 static void requestSeekSec(double targetSec) {
     int64_t frame = (int64_t)(targetSec * RATE);
     g_guitarDip.store(false);
-    g_pickRequest.store(0);
+    g_missRequest.store(0);
     g_seekRequestFrame.store(frame);
 }
 
@@ -4611,12 +4617,10 @@ static void* audioThread(void*) {
         if (state != lastState || seekTarget != -999999999LL) {
             lastState = state;
             guitarGain = {};
-            g_pick.stop();
+            g_missSound.stop();
         }
-        const int cue = g_pickRequest.exchange(0);
+        const int cue = g_missRequest.exchange(0);
         const int preview = g_previewRequest.exchange(0);
-        if (state == STATE_PLAYING && cue) g_pick.start(cue);
-        if (state == STATE_SETTINGS && preview) g_pick.start(preview);
 
         // Check if song completion triggered the stadium crowd cheer & applause
         int curCheerSeq = g_cheerTriggerSeq.load();
@@ -4658,12 +4662,18 @@ static void* audioThread(void*) {
             g_submitted.store(pos + GRAIN);
         }
 
-        if (g_pick.active()) {
+        if (state == STATE_PLAYING) {
+            g_missSound.observe(outPtr, GRAIN);
+            if (cue) g_missSound.start(cue);
+        } else if (state == STATE_SETTINGS && preview) {
+            g_missSound.start(preview, true);
+        }
+        if (g_missSound.active()) {
             if (outPtr == silence) {
                 memset(pcmBuf, 0, sizeof(pcmBuf));
                 outPtr = pcmBuf;
             }
-            g_pick.mix(outPtr, GRAIN);
+            g_missSound.mix(outPtr, GRAIN);
         }
 
         // Mix active Stadium Crowd Cheering & Applause (plays during song finish & into Results screen)
@@ -4871,6 +4881,7 @@ static bool startSongSession(const SongEntry& se, int diffIdx, double customStar
 
     chart = loaded;
     game.reset(&chart, diffIdx, g_timingProfile);
+    game.feedback.cooldownMs = g_missCooldown;
 
     // Stage background image fallback: ONLY use dedicated widescreen stage backgrounds,
     // NEVER stretch square album.png/album.jpg/cover.png/cover.jpg as the stage background!
@@ -4986,7 +4997,7 @@ int main() {
     if (!videoInit()) { for (;;) sceKernelUsleep(1000000); }
     sceSystemServiceHideSplashScreen();
 
-    g_pick.init();
+    g_missSound.init(uint32_t(sceKernelGetProcessTime()));
     initCrowdCheerSound();
     applyControllerPreset(3);
     loadUserSettings();
@@ -5197,7 +5208,7 @@ int main() {
                 ensureMenuBackdropVideoOpen(false);
             }
 
-            const int subMenuCounts[6] = { 6, 6, 4, 6, 11, 0 };
+            const int subMenuCounts[6] = { 6, 6, 4, 7, 11, 0 };
             int curSubMenuRows = subMenuCounts[g_settingsSubMenu];
             int totalBgDropdownItems = getBackgroundDropdownCount();
 
@@ -5590,10 +5601,10 @@ int main() {
                     } else if (settingsCursor == 3) {
                         if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
                             int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
-                            g_pickVolume = std::clamp(g_pickVolume + 5 * dir, 0, 100);
+                            g_missVolume = std::clamp(g_missVolume + 5 * dir, 0, 100);
                             saveUserSettings();
                         }
-                        if (pressed & ORBIS_PAD_BUTTON_CROSS) g_previewRequest.store(g_pickVolume);
+                        if (pressed & ORBIS_PAD_BUTTON_CROSS) g_previewRequest.store(g_missVolume);
                     } else if (settingsCursor == 4) { // 5. Rescan Songs & Audio Stems
                         if (pressed & ORBIS_PAD_BUTTON_CROSS) {
                             catalog = discoverSongs();
@@ -5606,6 +5617,13 @@ int main() {
                         if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
                             int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
                             g_timingProfile = (g_timingProfile + 3 + dir) % 3;
+                            saveUserSettings();
+                        }
+                    } else if (settingsCursor == 6) {
+                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
+                            int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
+                            g_missCooldown = (pressed & ORBIS_PAD_BUTTON_CROSS) ? miss::defaultCooldown :
+                                std::clamp(g_missCooldown + 50 * dir, miss::minCooldown, miss::maxCooldown);
                             saveUserSettings();
                         }
                     }
@@ -5947,14 +5965,15 @@ int main() {
                         }
                     }
                     // TAB 3: AUDIO & CALIBRATION
-                    else if (g_settingsSubMenu == 3 && r < 6) {
-                        const char* audioLabels[6] = {
+                    else if (g_settingsSubMenu == 3 && r < 7) {
+                        const char* audioLabels[7] = {
                             "1. Audio Latency Calibration Offset",
                             "2. Stadium Crowd Cheering Audio (Finale)",
                             "3. Miss Feedback",
-                            "4. Soft Pick Volume",
+                            "4. Miss Guitar Volume",
                             "5. Rescan Songs & User Videos in /data/GH",
-                            "6. Hit Timing"
+                            "6. Hit Timing",
+                            "7. Miss Sound Cooldown"
                         };
                         drawTextHD(fb, labelX, textY, audioLabels[r], isSel ? C(255, 255, 255) : C(195, 208, 226), false, 640);
 
@@ -5966,18 +5985,22 @@ int main() {
                             drawTextHDRight(fb, 1334, textY, "< ON (HIGH FIDELITY APPLAUSE) >", C(52, 211, 153), false, 560);
                         } else if (r == 2) {
                             const char* modes[miss::ModeCount] = {
-                                "< AUTO (GUITAR OR PICK) >", "< SOFT PICK >", "< GUITAR ONLY >", "< OFF >"
+                                "< AUTO (FX + STEM FADE) >", "< GUITAR FX ONLY >", "< STEM FADE ONLY >", "< OFF >"
                             };
                             drawTextHDRight(fb, 1334, textY, modes[g_missMode], g_themeTrimSecondary, false, 560);
                         } else if (r == 3) {
                             char volume[48];
-                            snprintf(volume, sizeof(volume), "< %d%% >   [X] PREVIEW", g_pickVolume);
+                            snprintf(volume, sizeof(volume), "< %d%% >   [X] PREVIEW", g_missVolume);
                             drawTextHDRight(fb, 1334, textY, volume, g_themeTrimSecondary, false, 560);
                         } else if (r == 4) {
                             drawTextHDRight(fb, 1334, textY, "[PRESS X TO RESCAN STORAGE]", g_themeTrimPrimary, false, 560);
                         } else if (r == 5) {
                             const char* names[] = { "< TIGHT >", "< STANDARD >", "< RELAXED >" };
                             drawTextHDRight(fb, 1334, textY, names[g_timingProfile], g_themeTrimSecondary, false, 560);
+                        } else if (r == 6) {
+                            char value[48];
+                            snprintf(value, sizeof(value), "< %d ms >   [X] RESET", g_missCooldown);
+                            drawTextHDRight(fb, 1334, textY, value, g_themeTrimSecondary, false, 560);
                         }
                     }
                     // TAB 4: GAMEPLAY & CONTROLS
@@ -9209,9 +9232,9 @@ int main() {
             if (pressed & ORBIS_PAD_BUTTON_OPTIONS) {
                 pauseCursor = 0;
                 g.clearInput();
-                g.feedback = {};
+                g.feedback.clear();
                 g_guitarDip.store(false);
-                g_pickRequest.store(0);
+                g_missRequest.store(0);
                 g_appState.store(STATE_PAUSED);
                 state = STATE_PAUSED;
             } else {
@@ -9261,8 +9284,8 @@ int main() {
                 g_tail.store(t);
                 g.update(now, held, g_tapMode.load(), whammyAmt);
 
-                auto action = miss::dispatch(g.feedback, now, g_missMode, g_pickVolume, g_guitarIndex >= 0);
-                if (action.pickPercent) g_pickRequest.store(action.pickPercent);
+                auto action = miss::dispatch(g.feedback, now, g_missMode, g_missVolume, g_guitarIndex >= 0);
+                if (action.volume) g_missRequest.store(action.volume);
                 g_guitarDip.store(action.dip);
 
                 double lastNoteEnd = chart.notes.empty() ? 180.0 : (chart.notes.back().time + chart.notes.back().sustain + 1.8);

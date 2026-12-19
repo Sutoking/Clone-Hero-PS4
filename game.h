@@ -140,7 +140,7 @@ struct Game {
         overstrums = 0;
         rockMeter = 70;
         timing = {};
-        feedback = {};
+        feedback.clear();
         starPower = 0.0;
         spActive = false;
         spEndTime = 0.0;
@@ -181,7 +181,7 @@ struct Game {
         if (!ch) return;
         first = 0;
         combo = 0;
-        feedback = {};
+        feedback.clear();
         sustainScoreCarry = 0.0;
         clearInput();
         lastHitTime = lastOverstrumTime = -10;

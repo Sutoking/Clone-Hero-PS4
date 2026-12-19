@@ -219,30 +219,30 @@ static void feedback() {
     Chart c;
     for (int k=0; k<12; ++k) c.notes.push_back({1+k*.125, 1});
     g.reset(&c, 3);
-    int picks = 0;
+    int cues = 0;
     for (int f=0; f<=180; ++f) {
         double t = f/60.;
         g.update(t);
         auto a = dispatch(g.feedback, t, Auto, defaultVolume, false);
         assert(!a.dip);
-        if (a.pickPercent) ++picks;
+        if (a.volume) ++cues;
     }
-    assert(g.misses == 12 && picks == 1);
+    assert(g.misses == 12 && cues == 3);
 
     // A wrong strum and the subsequent missed gem must not create two cues.
     g.reset(&c, 3);
     g.strum(1, 8);
     g.update(1.05,8);
-    assert(dispatch(g.feedback,1.05,Pick,25,false).pickPercent == 25);
+    assert(dispatch(g.feedback,1.05,EffectOnly,25,false).volume == 25);
     g.update(1.09,8);
     assert(g.misses == 1 && g.overstrums == 1);
-    assert(!dispatch(g.feedback,1.09,Pick,25,false).pickPercent);
+    assert(!dispatch(g.feedback,1.09,EffectOnly,25,false).volume);
     g.seekTo(1.1);
     assert(g.first == 1);
     g.strum(1.125, 1);
     g.update(1.34);
     auto a = dispatch(g.feedback,1.34,Auto,25,true);
-    assert(a.dip && !a.pickPercent);
+    assert(a.dip && a.volume == 25);
     g.strum(1.375,1);
     assert(!dispatch(g.feedback,1.375,Auto,25,true).dip);
 
@@ -251,22 +251,36 @@ static void feedback() {
         gate.error(1.);
         auto event = dispatch(gate, 1., mode, 25, split);
         assert(event.dip == (split && (mode == Auto || mode == GuitarOnly)));
-        assert(event.pickPercent == ((mode == Pick || (mode == Auto && !split)) ? 25 : 0));
+        assert(event.volume == ((mode == EffectOnly || mode == Auto) ? 25 : 0));
         assert(!dispatch(gate,1.16,mode,25,split).dip);
     }
-    Gate gate;
-    gate.error(1);
-    assert(gate.takeCue());
-    gate.hit();
-    gate.error(1.1);
-    assert(!gate.takeCue());
-    gate.hit();
-    gate.error(1.4);
-    assert(gate.takeCue());
-    gate.error(1.9);
-    assert(!gate.takeCue());
-    gate.error(2.6);
-    assert(gate.takeCue());
+    for (int ms = minCooldown; ms <= maxCooldown; ms += 50) {
+        Gate gate;
+        gate.cooldownMs = ms;
+        const double delay = ms / 1000.;
+        gate.error(1);
+        assert(gate.takeCue());
+        gate.hit();
+        gate.error(1.05); // a hit never resets the audio cooldown
+        assert(!gate.takeCue());
+        gate.error(1 + delay - .001);
+        assert(!gate.takeCue());
+        gate.error(1 + delay);
+        assert(gate.takeCue());
+        assert(!gate.takeCue());
+        gate.error(1 + 2*delay);
+        assert(gate.takeCue()); // continued misses can trigger another cue
+        gate.clear();
+        gate.error(0);
+        assert(gate.cooldownMs == ms && gate.takeCue());
+        gate.error(.04);
+        assert(!dispatch(gate, 2, Auto, 100, false).volume); // no delayed replay
+    }
+    g.feedback.cooldownMs = 750;
+    g.seekTo(1.1);
+    assert(g.feedback.cooldownMs == 750);
+    g.feedback.error(1.2);
+    assert(!dispatch(g.feedback,1.2,Auto,0,false).volume);
     assert(isGuitar("/songs/rock/guitar.opus",""));
     assert(isGuitar("track-guitar.ogg","track-"));
     assert(!isGuitar("/songs/Guitar/guitar-hero/song.ogg",""));
@@ -289,28 +303,81 @@ static void feedback() {
     for (int sample=-32768; sample<=32767; ++sample)
         assert(GuitarGain::sample(sample, gain.step(false)) == sample * 3 / 4);
 
-    PickSound pick;
-    pick.init();
-    std::vector<short> audio(PickSound::frames*2 + 10);
-    pick.start(defaultVolume);
-    pick.mix(audio.data(), 512);
-    pick.start(100); // cannot interrupt a cue already in flight
-    pick.mix(audio.data()+1024, PickSound::frames - 512);
-    int peak=0;
-    for (int i=0; i<PickSound::frames; ++i) {
-        peak = std::max(peak, std::abs(int(audio[2*i])));
-        assert(audio[2*i] == audio[2*i+1]);
+    puts("PASS   12 misses, 3 cues, all 15 cooldowns, no delayed triggers, mixed and split tracks");
+}
+
+static void guitarAudio() {
+    using namespace miss;
+    static GuitarSound fx;
+    constexpr int frames = rate * 3 / 10;
+    std::vector<short> audio(frames * 2), clean(frames * 2);
+    std::vector<short> first[voiceCount];
+    fx.init(2026);
+    fx.start(0);
+    assert(!fx.active());
+    int last = -1;
+    for (int round = 0; round < 8; ++round) {
+        bool used[voiceCount]{};
+        for (int k = 0; k < voiceCount; ++k) {
+            std::fill(audio.begin(), audio.end(), 0);
+            fx.start(defaultVolume, true);
+            int id = fx.voice();
+            assert(id >= 0 && id < voiceCount && !used[id] && id != last);
+            last = id;
+            used[id] = true;
+            fx.mix(audio.data(), 512);
+            fx.start(100);
+            assert(fx.voice() == id);
+            fx.mix(audio.data()+1024, frames - 512);
+            assert(!fx.active() && audio.front() == 0 && audio.back() == 0);
+            double power = 0, tail = 0;
+            for (int f = 0; f < frames; ++f) {
+                int v = audio[f*2];
+                assert(v == audio[f*2+1]);
+                assert(std::abs(v) <= 19500);
+                if (f < rate/10) power += double(v)*v;
+                if (f >= rate/10 && f < rate*14/100) tail += double(v)*v;
+            }
+            // First 100 ms is level-matched. Require audible sustain past
+            // 100 ms to catch regressions to the old click.
+            double rms = std::sqrt(power / (rate / 10));
+            assert(rms > 2750 && rms < 4000 && tail > .02 * power);
+            if (!round) first[id] = audio;
+            else assert(first[id] != audio);
+        }
     }
-    assert(!pick.active() && audio.front()==0 && audio[2*PickSound::frames-1]==0);
-    assert(peak > 750 && peak < 2500);
-    pick.start(0);
-    assert(!pick.active());
-    for (int i=0;i<PickSound::frames;++i) { audio[2*i]=32767; audio[2*i+1]=-32768; }
-    pick.start(100);
-    pick.mix(audio.data(), PickSound::frames);
-    for (int i=0;i<PickSound::frames;++i)
-        assert(audio[2*i] >= 22767 && audio[2*i+1] <= -22768);
-    printf("PASS   12 misses, one cue, all miss modes, guitar ramps, stereo headroom and default peak %d/32768\n", peak);
+    auto render = [&](int source, int volume) {
+        fx.init(42);
+        std::fill(audio.begin(),audio.end(),short(source));
+        for (int i = 0; i < 30; ++i) fx.observe(audio.data(),512);
+        fx.start(volume);
+        fx.mix(audio.data(),frames);
+        double power = 0;
+        for (int i = 0; i < rate / 10; ++i) {
+            double v = audio[i*2]-source;
+            power += v*v;
+        }
+        return std::sqrt(power/(rate/10));
+    };
+    assert(render(4000,0) == 0);
+    auto quiet = render(500,65), normal = render(4000,65), loud = render(10000,65);
+    assert(quiet > 1000 && normal > quiet && loud > normal);
+    assert(render(4000,30) < normal && render(4000,100) > normal);
+    fx.init(0);
+    for (int i = 0; i < frames; ++i) {
+        audio[2*i] = 32767;
+        audio[2*i+1] = -32768;
+    }
+    fx.observe(audio.data(),frames);
+    fx.start(100);
+    fx.mix(audio.data(),frames);
+    for (int i=0; i<frames; ++i)
+        assert(audio[2*i] > 0 && audio[2*i+1] < 0);
+    fx.start(50);
+    fx.stop();
+    fx.mix(clean.data(),frames);
+    for (auto v : clean) assert(!v);
+    puts("PASS   six guitar voices, shuffle boundaries, pitch/level variation, sustain, gain, headroom and stop");
 }
 
 static void strumStats() {
@@ -340,4 +407,4 @@ static void strumStats() {
     puts("PASS   physical strum timestamps, median offset, assisted hit exclusions and missed gem lifetime");
 }
 
-int main() { timing(); chartReader(); midiReader(); camera(); feedback(); strumStats(); }
+int main() { timing(); chartReader(); midiReader(); camera(); feedback(); guitarAudio(); strumStats(); }
