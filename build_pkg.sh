@@ -74,7 +74,7 @@ else:
     print("01.36")
 ' "$BUILD_VER")"
 
-PKG_FILENAME="CloneHero-Riffmaster-${BUILD_VER}-R4.pkg"
+PKG_FILENAME="CloneHero-Riffmaster-${BUILD_VER}-R5.pkg"
 NEXT_BUILD_VER="$(python3 -c '
 import sys, re
 v = sys.argv[1]
@@ -358,7 +358,7 @@ rm -f "$BUILD_DIR/ps4_main.o" "$BUILD_DIR/hero.elf" "$BUILD_DIR/hero.oelf"
 
 clang++ --target=x86_64-pc-freebsd12-elf -std=c++17 -fPIC -O3 -msse4.1 -ffast-math -fno-exceptions -fno-rtti \
     -DBUILD_VERSION_STR="\"v${BUILD_VER}\"" \
-    -DBUILD_FULL_STR="\"RIFFMASTER R4 / v${BUILD_VER}\"" \
+    -DBUILD_FULL_STR="\"RIFFMASTER R5 / v${BUILD_VER}\"" \
     -DHAVE_BEARSSL=1 \
     -DHAVE_OPENH264=1 \
     -isysroot "$OO_PS4_TOOLCHAIN" \
@@ -438,6 +438,28 @@ if [ -f "$SCRIPT_DIR/pic1.png" ]; then
     cp -f "$SCRIPT_DIR/pic1.png" "$PKG_ROOT/sce_sys/pic1.png"
     echo "  [+] Staged custom pic1.png ($(ls -lh "$SCRIPT_DIR/pic1.png" | awk '{print $5}'))"
 fi
+# Optional local recordings. Keep the source WAVs out of the repository.
+if [ -n "${MISS_SAMPLES_DIR:-}" ]; then
+    python3 - "$MISS_SAMPLES_DIR" "$PKG_ROOT/assets/audio/misses" <<'PY_SAMPLES'
+import array, pathlib, shutil, sys, wave
+src, dest = map(pathlib.Path, sys.argv[1:])
+dest.mkdir(parents=True, exist_ok=True)
+for i in range(1, 7):
+    path = src / f"{i}.wav"
+    with wave.open(str(path), "rb") as audio:
+        n = audio.getnframes()
+        if audio.getparams()[:3] != (2, 2, 48000) or not 4800 <= n <= 13200:
+            raise SystemExit(f"{path}: expected stereo 16-bit 48 kHz PCM, 100 to 275 ms")
+        samples = array.array("h", audio.readframes(n))
+        if sys.byteorder == "big":
+            samples.byteswap()
+        if len(samples) != 2*n or sum(x*x for x in samples[:9600]) < 9600:
+            raise SystemExit(f"{path}: truncated or silent attack")
+    shutil.copyfile(path, dest / path.name)
+print("  [+] Staged six recorded stereo miss sounds")
+PY_SAMPLES
+fi
+
 if [ -f "$SCRIPT_DIR/cheer.pcm" ]; then
     mkdir -p "$PKG_ROOT/assets/audio"
     cp -f "$SCRIPT_DIR/cheer.pcm" "$PKG_ROOT/assets/audio/cheer.pcm"
@@ -499,11 +521,11 @@ if [ -n "${PKG_TOOL:-}" ] && [ -x "$PKG_TOOL" ]; then
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" APP_VER --type Utf8 --maxsize 8 --value "$BUILD_VER_SFO"
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" ATTRIBUTE --type Integer --maxsize 4 --value 0
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" CATEGORY --type Utf8 --maxsize 4 --value "gd"
-    "$PKG_TOOL" sfo_setentry "$SFO_PATH" CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-RIFM01633_00-RIFFMASTER000004"
+    "$PKG_TOOL" sfo_setentry "$SFO_PATH" CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-RIFM01634_00-RIFFMASTER000005"
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" SYSTEM_VER --type Integer --maxsize 4 --value 0
-    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE --type Utf8 --maxsize 128 --value "Clone Hero PS4 - Riffmaster R4"
-    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE_ID --type Utf8 --maxsize 12 --value "RIFM01633"
+    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE --type Utf8 --maxsize 128 --value "Clone Hero PS4 - Riffmaster R5"
+    "$PKG_TOOL" sfo_setentry "$SFO_PATH" TITLE_ID --type Utf8 --maxsize 12 --value "RIFM01634"
     "$PKG_TOOL" sfo_setentry "$SFO_PATH" VERSION --type Utf8 --maxsize 8 --value "$BUILD_VER_SFO"
 else
     # Python fallback using standard Sony PSF format flags
@@ -516,11 +538,11 @@ entries = [
     ("APP_VER",         0x0204, 8,   build_ver_sfo.encode('ascii')[:7] + b"\x00"),
     ("ATTRIBUTE",       0x0404, 4,   struct.pack('<I', 0)),
     ("CATEGORY",        0x0204, 4,   b"gd\x00"),
-    ("CONTENT_ID",      0x0204, 48,  b"IV0000-RIFM01633_00-RIFFMASTER000004\x00"),
+    ("CONTENT_ID",      0x0204, 48,  b"IV0000-RIFM01634_00-RIFFMASTER000005\x00"),
     ("DOWNLOAD_DATA_SIZE", 0x0404, 4, struct.pack('<I', 0)),
     ("SYSTEM_VER",      0x0404, 4,   struct.pack('<I', 0)),
-    ("TITLE",           0x0204, 128, b"Clone Hero PS4 - Riffmaster R4\x00"),
-    ("TITLE_ID",        0x0204, 12,  b"RIFM01633\x00"),
+    ("TITLE",           0x0204, 128, b"Clone Hero PS4 - Riffmaster R5\x00"),
+    ("TITLE_ID",        0x0204, 12,  b"RIFM01634\x00"),
     ("VERSION",         0x0204, 8,   build_ver_sfo.encode('ascii')[:7] + b"\x00"),
 ]
 entries.sort(key=lambda x: x[0])
@@ -596,7 +618,7 @@ gp4 = f'''<?xml version="1.0" encoding="utf-8" standalone="yes"?>
     <volume_type>pkg_ps4_app</volume_type>
     <volume_id>PS4VOLUME</volume_id>
     <volume_ts>{ts}</volume_ts>
-    <package content_id="IV0000-RIFM01633_00-RIFFMASTER000004" passcode="00000000000000000000000000000000" storage_type="digital50" app_type="full"/>
+    <package content_id="IV0000-RIFM01634_00-RIFFMASTER000005" passcode="00000000000000000000000000000000" storage_type="digital50" app_type="full"/>
     <chunk_info chunk_count="1" scenario_count="1">
       <chunks>
         <chunk id="0" layer_no="0" label="Chunk #0"/>
@@ -628,13 +650,13 @@ for cand in "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" "$(command -v PkgTool.Cor
 done
 
 export DOTNET_SYSTYPE_DISABLE=1
-rm -f "$SCRIPT_DIR/IV0000-RIFM01633_00-RIFFMASTER000004.pkg"
+rm -f "$SCRIPT_DIR/IV0000-RIFM01634_00-RIFFMASTER000005.pkg"
 "$PKG_TOOL" pkg_build "$GP4_PATH" "$SCRIPT_DIR"
-test -s "$SCRIPT_DIR/IV0000-RIFM01633_00-RIFFMASTER000004.pkg"
+test -s "$SCRIPT_DIR/IV0000-RIFM01634_00-RIFFMASTER000005.pkg"
 
-# Rename generated IV0000-RIFM01633_00-RIFFMASTER000004.pkg to versioned hero_vX.XX.pkg + hero.pkg
-if [ -f "$SCRIPT_DIR/IV0000-RIFM01633_00-RIFFMASTER000004.pkg" ]; then
-    mv -f "$SCRIPT_DIR/IV0000-RIFM01633_00-RIFFMASTER000004.pkg" "$SCRIPT_DIR/$PKG_FILENAME"
+# Rename generated IV0000-RIFM01634_00-RIFFMASTER000005.pkg to versioned hero_vX.XX.pkg + hero.pkg
+if [ -f "$SCRIPT_DIR/IV0000-RIFM01634_00-RIFFMASTER000005.pkg" ]; then
+    mv -f "$SCRIPT_DIR/IV0000-RIFM01634_00-RIFFMASTER000005.pkg" "$SCRIPT_DIR/$PKG_FILENAME"
     cp -f "$SCRIPT_DIR/$PKG_FILENAME" "$SCRIPT_DIR/hero.pkg"
 fi
 

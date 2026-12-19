@@ -7,3 +7,11 @@ mkdir -p build
 build/input-tests
 "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra tests/feel.cpp -o build/feel-tests
 build/feel-tests
+if [[ -f dr_wav.h ]]; then
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra tests/miss_wav.cpp -o build/miss-wav-tests
+    build/miss-wav-tests "$tmp"
+else
+    echo 'SKIP   stereo WAV tests require dr_wav.h from the PS4 build'
+fi

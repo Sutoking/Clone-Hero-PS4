@@ -87,10 +87,12 @@ constexpr Articulation voices[] = {
 constexpr int voiceCount = int(sizeof(voices) / sizeof(voices[0]));
 
 class GuitarSound {
-    static constexpr int capacity = rate / 4;
+    // At the slowest playback rate, a 275 ms clip ends before the
+    // 300 ms minimum cooldown, even with one audio block of jitter.
+    static constexpr int capacity = rate * 275 / 1000;
     static constexpr float pi = 3.14159265f;
     struct Clip {
-        short pcm[capacity + 1]{};
+        short pcm[2 * (capacity + 1)]{}; // interleaved stereo plus a silent frame
         int size = 0;
         float rms = 1, peak = 0;
     };
@@ -172,26 +174,49 @@ class GuitarSound {
             wave[i] = cab2 * release * release * (3 - 2 * release);
             peak = std::max(peak, std::abs(wave[i]));
         }
-        double sum = 0;
+        for (int i = 0; i < out.size; ++i)
+            out.pcm[2*i] = out.pcm[2*i+1] = short(wave[i] * (28000.f / peak));
+    }
+
+    static bool measure(Clip& clip) {
         constexpr int reference = rate / 10;
-        for (int i = 0; i < out.size; ++i) {
-            out.pcm[i] = short(wave[i] * (28000.f / peak));
-            if (i < reference) sum += double(out.pcm[i]) * out.pcm[i];
+        if (clip.size < reference || clip.size > capacity) return false;
+        double sum = 0;
+        int peak = 0;
+        for (int i = 0; i < 2 * clip.size; ++i) {
+            int sample = clip.pcm[i];
+            peak = std::max(peak, std::abs(sample));
+            if (i < 2 * reference) sum += double(sample) * sample;
         }
-        out.pcm[out.size] = 0; // sentinel for linear interpolation
-        out.rms = float(std::sqrt(sum / reference));
-        out.peak = 28000;
+        clip.pcm[2*clip.size] = clip.pcm[2*clip.size+1] = 0;
+        clip.rms = float(std::sqrt(sum / (2 * reference)));
+        clip.peak = float(peak);
+        return clip.rms >= 1.f;
     }
 
 public:
-    // Only run at startup. Playback uses a fixed bank with no allocations.
-    void init(uint32_t seed) {
+    // Load a complete set before starting the audio thread. A partial
+    // bank must never mix recorded hits with synthesized ones.
+    using Loader = int (*)(int index, short* stereo, int maxFrames);
+    bool init(uint32_t seed, Loader load = nullptr) {
         rng = seed ? seed : 1;
         remaining = 0;
         current = -1;
-        float wave[capacity];
-        for (int v = 0; v < voiceCount; ++v) render(clips[v], voices[v], wave);
         stop();
+        if (load) {
+            int v = 0;
+            for (; v < voiceCount; ++v) {
+                clips[v].size = load(v, clips[v].pcm, capacity);
+                if (!measure(clips[v])) break;
+            }
+            if (v == voiceCount) return true;
+        }
+        float wave[capacity];
+        for (int v = 0; v < voiceCount; ++v) {
+            render(clips[v], voices[v], wave);
+            measure(clips[v]);
+        }
+        return false;
     }
     void stop() { cursor = capacity; musicPower = 0; }
     bool active() const { return current >= 0 && cursor < clips[current].size; }
@@ -225,9 +250,10 @@ public:
         const float peak = src.peak * gain;
         for (int f = 0; f < frames && cursor < src.size; ++f, cursor += step) {
             const int i = int(cursor);
-            const float sample = gain * (src.pcm[i] + (cursor-i) * (src.pcm[i+1] - src.pcm[i]));
             // Reduce only the cue where it would exhaust available headroom.
             for (int side = 0; side < 2; ++side) {
+                const int j = 2*i + side;
+                const float sample = gain * (src.pcm[j] + (cursor-i) * (src.pcm[j+2] - src.pcm[j]));
                 auto& dst = stereo[2*f + side];
                 const int room = sample > 0 ? 32767 - dst : 32768 + dst;
                 const float add = sample * std::min(1.f, room / peak);

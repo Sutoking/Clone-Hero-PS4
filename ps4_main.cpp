@@ -46,6 +46,7 @@ extern "C" int sceSystemServiceLoadExec(const char* path, char* const argv[]);
 #include "stb_image.h"
 #include "mp4_player.h"
 #include "ps4_audio_decoder.h"
+#include "miss_wav.h"
 #include "bridge_store.h"
 #include "rhythmverse_store.h"
 #include "mylivewallpapers_store.h"
@@ -3257,7 +3258,7 @@ static int64_t g_playSeqCounter = 1;
 
 static void loadSongPlayStats() {
     g_songStatsMap.clear();
-    FILE* f = fopen("/data/GH/riff4_stats.ini", "rb");
+    FILE* f = fopen("/data/GH/riff5_stats.ini", "rb");
     if (!f) return;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
@@ -3292,7 +3293,7 @@ static void loadSongPlayStats() {
 
 static void saveSongPlayStats() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff4_stats.ini", "wb");
+    FILE* f = fopen("/data/GH/riff5_stats.ini", "wb");
     if (!f) return;
     for (const auto& kv : g_songStatsMap) {
         if (kv.second.playCount > 0 || kv.second.lastPlayedSeq > 0 || kv.second.bestScore > 0) {
@@ -4312,6 +4313,7 @@ static bool g_silentClockFallback = false;
 // to the mixer. Settings previews leave the saved playback mode alone.
 static_assert(RATE == miss::rate, "miss sample rate must match the mixer");
 static miss::GuitarSound g_missSound;
+static bool g_recordedMiss = false;
 static std::atomic<int> g_missRequest{0}, g_previewRequest{0};
 static std::atomic<bool> g_guitarDip{false};
 
@@ -4470,7 +4472,7 @@ static riff::Input g_input;
 
 static void saveUserSettings() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff4_settings.ini", "wb");
+    FILE* f = fopen("/data/GH/riff5_settings.ini", "wb");
     if (!f) return;
     fprintf(f, "highway_theme=%d\n", fretboardTheme);
     fprintf(f, "random_highway=%d\n", g_randomHighwayEachSong ? 1 : 0);
@@ -4501,7 +4503,8 @@ static void saveUserSettings() {
 }
 
 static void loadUserSettings() {
-    FILE* f = fopen("/data/GH/riff4_settings.ini", "rb");
+    FILE* f = fopen("/data/GH/riff5_settings.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff4_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff3_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff2_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff_settings.ini", "rb"); // import R1, never write to it
@@ -4997,7 +5000,10 @@ int main() {
     if (!videoInit()) { for (;;) sceKernelUsleep(1000000); }
     sceSystemServiceHideSplashScreen();
 
-    g_missSound.init(uint32_t(sceKernelGetProcessTime()));
+    g_recordedMiss = g_missSound.init(uint32_t(sceKernelGetProcessTime()),
+        [](int index, short* stereo, int capacity) {
+            return miss::readWav("/app0/assets/audio/misses", index, stereo, capacity);
+        });
     initCrowdCheerSound();
     applyControllerPreset(3);
     loadUserSettings();
@@ -5970,7 +5976,7 @@ int main() {
                             "1. Audio Latency Calibration Offset",
                             "2. Stadium Crowd Cheering Audio (Finale)",
                             "3. Miss Feedback",
-                            "4. Miss Guitar Volume",
+                            g_recordedMiss ? "4. Miss Guitar Volume (WAV)" : "4. Miss Guitar Volume (Synth)",
                             "5. Rescan Songs & User Videos in /data/GH",
                             "6. Hit Timing",
                             "7. Miss Sound Cooldown"
