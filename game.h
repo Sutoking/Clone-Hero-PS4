@@ -56,7 +56,7 @@ struct Chart {
 // HOPOs can auto-hit at the window edge. A buffered stroke keeps its original
 // timestamp even when the last fret arrives several milliseconds later.
 struct StrumTiming {
-    static constexpr int range = 105;
+    static constexpr int range = 150;
     int bins[2 * range + 1]{};
     int count = 0, early = 0, late = 0;
     void record(const Note& n, double stroke, bool allTaps) {
@@ -129,6 +129,21 @@ struct Game {
     double missWindow = 0.070;
     int difficulty = 1; // 0=Easy, 1=Medium, 2=Hard, 3=Expert
 
+    bool presetFollow = true;
+    void setTiming(int diff, int profile, int windowMs = 0, int fretGraceMs = -1, int followGraceMs = -1) {
+        constexpr int fret[] = {20, 32, 40}, follow[] = {30, 45, 55};
+        difficulty = std::clamp(diff, 0, 3);
+        profile = std::clamp(profile, 0, 2);
+        hitWindow = missWindow = windowMs == 0 ? windowFor(difficulty, profile)
+                                                : .001 * std::clamp(windowMs, 40, 150);
+        fretGrace = .001 * (fretGraceMs == -1 ? fret[profile] : std::clamp(fretGraceMs, 0, 100));
+        presetFollow = followGraceMs == -1;
+        followGrace = .001 * (presetFollow ? follow[profile] : std::clamp(followGraceMs, 0, 100));
+        // Discard assistance from previous settings without changing the score or held frets.
+        pending = {};
+        coveredUntil = -10;
+    }
+
     void reset(Chart* chartPtr, int diff, int profile = 1) {
         ch = chartPtr;
         first = 0;
@@ -151,12 +166,8 @@ struct Game {
         lastOverstrumTime = -10.0;
         lastHitMask = 0;
         lastUpdateTime = 0.0;
-        difficulty = diff;
-
         clearInput();
-        hitWindow = missWindow = windowFor(diff, profile);
-        fretGrace = profile == 0 ? .020 : profile == 1 ? .032 : .040;
-        followGrace = profile == 0 ? .030 : profile == 1 ? .045 : .055;
+        setTiming(diff, profile);
 
         if (ch) {
             double maxEnd = 10.0;
@@ -444,9 +455,11 @@ struct Game {
                 // including releases to an open string, are real transitions.
                 if (canLegato && articulated) {
                     registerHit(n, target, t);
-                    // Pre-fretting can auto-hit at the front of the window.
-                    // A deliberate on-beat strum still belongs to that note.
-                    coveredUntil = std::max(t + followGrace, n.time + .012);
+                    // Presets accept an on-beat strum after pre-fretting.
+                    // A manual interval counts strictly from the hit.
+                    if (followGrace > 0)
+                        coveredUntil = presetFollow ? std::max(t + followGrace, n.time + .012)
+                                                   : t + followGrace;
                 }
                 return;
             }
@@ -458,7 +471,7 @@ struct Game {
             coveredUntil = -10;
             return;
         }
-        if (target >= 0) pending = {target, t + fretGrace, t, allTaps};
+        if (target >= 0 && fretGrace > 0) pending = {target, t + fretGrace, t, allTaps};
         else overstrum(t);
     }
 

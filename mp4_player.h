@@ -1024,12 +1024,9 @@ public:
         return false;
     }
 
-    // Request decoding for current song timestamp; blits native 1920x1080 frame in one burst
-    bool updateAndBlitFullStage(double songNowSec, uint32_t* dst1080p, const uint32_t* stageCache1080p,
-                                int horizonY, int hitY, int topW, int botW,
-                                int hudX, int hudY, int hudW, int odoY, int odoH,
-                                bool transparentHighway = false) {
-        if (!isDecodable || frameOffsets.empty()) return false;
+    // Request playback and let the shared road compositor use the latest frame.
+    const uint32_t* stageFrame(double songNowSec) {
+        if (!isDecodable || frameOffsets.empty()) return nullptr;
 
         int fIdx = (int)(songNowSec * fps);
         if (fIdx < 0) fIdx = 0;
@@ -1039,74 +1036,7 @@ public:
         targetFrameIdx.store(fIdx);
 
         int rSlot = readyBufIdx.load();
-        if (rSlot < 0 || !frameBuf[rSlot]) return false;
-        const uint32_t* src1080p = frameBuf[rSlot];
-
-        // 1. Top sky region above horizonY: direct burst copy from 1080p video frame
-        if (horizonY > 0) {
-            memcpy(dst1080p, src1080p, (size_t)horizonY * 1920 * 4);
-        }
-
-        // 2. Scanlines horizonY..1079: copy left/right stage video wings and 3D highway in one single pass (zero double-writes!)
-        for (int y = horizonY; y < 1080; y++) {
-            double p = (double)(y - horizonY) / (double)(hitY - horizonY);
-            int curW = topW + (int)((botW - topW) * p);
-            int curX0 = (1920 - curW) / 2;
-            int railW = std::max(10, (int)(9 + 22 * p));
-            int hwyLeft = std::max(0, curX0 - railW);
-            int hwyRight = std::min(1920, curX0 + curW + railW);
-
-            uint32_t* dstRow = dst1080p + (size_t)y * 1920;
-            const uint32_t* vidRow = src1080p + (size_t)y * 1920;
-            const uint32_t* cacheRow = stageCache1080p + (size_t)y * 1920;
-
-            if (!transparentHighway || (y >= hitY - 6 && y <= hitY + 6)) {
-                if (hwyLeft > 0) {
-                    memcpy(dstRow, vidRow, (size_t)hwyLeft * 4);
-                }
-                if (hwyRight > hwyLeft) {
-                    memcpy(dstRow + hwyLeft, cacheRow + hwyLeft, (size_t)(hwyRight - hwyLeft) * 4);
-                }
-                if (hwyRight < 1920) {
-                    memcpy(dstRow + hwyRight, vidRow + hwyRight, (size_t)(1920 - hwyRight) * 4);
-                }
-            } else {
-                // Transparent highway: copy full video row, then overlay 3D side rails & string lines
-                memcpy(dstRow, vidRow, 1920 * 4);
-                int leftRailEnd = std::min(1920, curX0);
-                if (leftRailEnd > hwyLeft) {
-                    memcpy(dstRow + hwyLeft, cacheRow + hwyLeft, (size_t)(leftRailEnd - hwyLeft) * 4);
-                }
-                int rightRailStart = std::max(0, curX0 + curW);
-                if (hwyRight > rightRailStart) {
-                    memcpy(dstRow + rightRailStart, cacheRow + rightRailStart, (size_t)(hwyRight - rightRailStart) * 4);
-                }
-                double laneW = (topW + (botW - topW) * p) / 5.;
-                for (int div = 1; div < 5; div++) {
-                    int ix = int(960 + (div - 2.5) * laneW);
-                    if ((unsigned)ix < 1920u) dstRow[ix] = cacheRow[ix];
-                }
-                for (int l = 0; l < 5; l++) {
-                    int sx = int(960.5 + (l - 2) * laneW);
-                    if ((unsigned)sx < 1920u) dstRow[sx] = cacheRow[sx];
-                }
-            }
-            // Fade the top into the current video frame, including the rails.
-            if (y - horizonY < 80) {
-                float t = (y - horizonY) / 80.f;
-                int a = int(256 * t * t * (3 - 2*t));
-                for (int x = hwyLeft; x < hwyRight; ++x) {
-                    uint32_t c = dstRow[x], v = vidRow[x];
-                    constexpr uint32_t rb = 0x00ff00ff, green = 0x0000ff00;
-                    dstRow[x] = 0xff000000u |
-                        ((((c & rb)*a + (v & rb)*(256-a)) >> 8) & rb) |
-                        ((((c & green)*a + (v & green)*(256-a)) >> 8) & green);
-                }
-            }
-        }
-
-        (void)hudX; (void)hudY; (void)hudW; (void)odoY; (void)odoH;
-        return true;
+        return rSlot < 0 ? nullptr : frameBuf[rSlot];
     }
 
     // Stream live 1920x1080 MP4 video behind Title Screen / Song Selector with fast SWAR 2-channel tinting
@@ -1162,9 +1092,8 @@ public:
     void switchRandomBackdropFromPool();
 };
 
-// Fast MP4 header validator that keeps real H.264 ('h264'/'avc1') Pexels MP4 videos
-// and automatically purges legacy still-image pan/zoom ('mjpa') or corrupted Pexels MP4 files!
-static inline bool isValidDecodableMp4OnDisk(const std::string& path, bool autoDeleteCorruptPexels = true) {
+// Discovery is read-only. Skip unsupported files without modifying the library.
+static inline bool isValidDecodableMp4OnDisk(const std::string& path) {
     FILE* fp = fopen(path.c_str(), "rb");
     if (!fp) return false;
     fseek(fp, 0, SEEK_END);
@@ -1205,9 +1134,6 @@ static inline bool isValidDecodableMp4OnDisk(const std::string& path, bool autoD
             }
         }
         fclose(fp);
-        if (!validPexelsMp4 && autoDeleteCorruptPexels) {
-            unlink(path.c_str());
-        }
         return validPexelsMp4;
     }
 
@@ -1230,7 +1156,7 @@ static void collectMp4FilesInDir(const std::string& dirPath, std::vector<std::st
             std::string ext = fname.substr(fname.size() - 4);
             for (char& c : ext) c = (char)tolower((unsigned char)c);
             if (ext == ".mp4") {
-                if (isValidDecodableMp4OnDisk(full, true)) {
+                if (isValidDecodableMp4OnDisk(full)) {
                     outList.push_back(full);
                 }
                 continue;
@@ -1487,7 +1413,7 @@ static bool openSongOrDefaultVideo(Mp4VideoPlayer& player, const std::string& so
 
     // STEP 2A: If a specific user/MLW/Pexels MP4 path is locked (g_selectedBgUserPath), open it directly
     if (g_selectedBgDropdownIdx > 0 && !g_selectedBgUserPath.empty()) {
-        if (isValidDecodableMp4OnDisk(g_selectedBgUserPath, true) && player.open(g_selectedBgUserPath)) {
+        if (isValidDecodableMp4OnDisk(g_selectedBgUserPath) && player.open(g_selectedBgUserPath)) {
             return true;
         }
     }

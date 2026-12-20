@@ -102,6 +102,67 @@ static void playTests() {
     assert(edges.update({},frets,false).held == 0);
     puts("PASS   tilt hysteresis and 9 notes through the actual scoring engine, including chords and open strum");
 }
+static void controlTests() {
+    Edges edges;
+    State s{};
+    auto tilt = [&](int angle, int threshold) {
+        s.tilt = angle;
+        return (edges.update(s, frets, true, threshold).pressed & power) != 0;
+    };
+    assert(!tilt(129, 140) && !tilt(139, 140) && tilt(140, 140));
+    assert(!tilt(130, 140) && !tilt(255, 140));
+    assert(!tilt(129, 250) && !tilt(249, 250) && tilt(250, 250));
+    assert(!tilt(0, 0) && !tilt(255, 0) && !tilt(255, 200));
+    s.buttons = ORBIS_PAD_BUTTON_TOUCH_PAD;
+    assert(tilt(255, 0));
+    for (int i = 0; i <= 255; ++i)
+        assert(whammyAmount(i, 0.f, 0, 100) == i / 255.f);
+    assert(whammyAmount(51, 0.f, 20, 150) == 0.f);
+    assert(whammyAmount(0, .75f, 50, 150) == .75f);
+    assert(whammyAmount(255, .1f, 50, 50) == .5f);
+    assert(whammyAmount(255, 0.f, 0, 150) == 1.f);
+    assert(whammyAmount(0, .75f, 75, 10) == .25f);
+    puts("PASS   adjustable tilt, rearm, manual power and whammy calibration");
+}
+static void customTimingTests() {
+    Game g;
+    Chart c;
+    c.notes = {{1, 5}, {2, 1}};
+    for (int sign : {-1, 1}) {
+        g.reset(&c, 3);
+        g.setTiming(3, 1, 200, 150);
+        g.strum(1 + sign * .150, 1);
+        g.update(1 + sign * .150 + .100, 5);
+        assert(g.notesHit == 1 && g.timing.median() == sign * 150);
+        g.setTiming(3, 1, 1, 0);
+        assert(g.score == 100 && g.combo == 1 && g.timing.count == 1 && c.notes[0].hit);
+        g.strum(2 + sign * .040, 1);
+        assert(g.notesHit == 2);
+        g.reset(&c, 3);
+        g.setTiming(3, 1, 40);
+        g.strum(1 + sign * .041, 5);
+        assert(g.overstrums == 1 && g.misses == (sign > 0));
+    }
+    g.reset(&c, 3);
+    g.setTiming(3, 1, 0, 0);
+    g.strum(1, 1);
+    g.update(1, 5);
+    assert(g.overstrums == 1 && !g.notesHit && g.pending.index < 0);
+    c.notes = {{1, 2}};
+    c.notes[0].isTap = true;
+    for (int grace : {-1, 0, 20, 100}) {
+        for (int delay : {0, 20, 21, 80, 100, 101}) {
+            g.reset(&c, 3);
+            g.setTiming(3, 1, 0, -1, grace);
+            g.update(.920, 2);
+            assert(g.notesHit == 1);
+            g.strum(.920 + delay * .001, 2);
+            bool covered = grace < 0 ? delay <= 92 : grace > 0 && delay <= grace;
+            assert(g.overstrums == !covered);
+        }
+    }
+    puts("PASS   custom window edges, median, live scoring, fret and follow grace including off");
+}
 static void routingTests() {
     Input input;
     input.initial = 1;
@@ -207,4 +268,4 @@ static void readerTests() {
     assert(busy.usb.status == Busy);
     puts("PASS   USB interface and endpoint, report delivery, timeout release, busy device and cleanup");
 }
-int main() { reportTests(); playTests(); routingTests(); readerTests(); }
+int main() { reportTests(); playTests(); controlTests(); customTimingTests(); routingTests(); readerTests(); }

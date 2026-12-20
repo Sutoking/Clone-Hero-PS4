@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 // PS4 Riffmaster input normalization. No console calls here, also used by the host tests.
 #pragma once
+#include <algorithm>
 #include <stdint.h>
 #include <stddef.h>
 #include <orbis/_types/pad.h>
@@ -52,15 +53,21 @@ inline bool decode(const uint8_t* p, size_t n, State& s) {
     s.x = p[1]; s.y = p[2];
     return true;
 }
+inline float whammyAmount(uint8_t bar, float stick, int deadzonePercent, int gainPercent) {
+    const float input = std::max(bar / 255.f, std::clamp(stick, 0.f, 1.f));
+    const float deadzone = std::clamp(deadzonePercent, 0, 50) / 100.f;
+    const float gain = std::clamp(gainPercent, 50, 150) / 100.f;
+    return std::clamp((input - deadzone) / (1.f - deadzone) * gain, 0.f, 1.f);
+}
 struct Edges {
     uint32_t last = 0;
     int held = 0;
     bool raised = false, armed = false;
     struct Event { uint32_t pressed; int held, newFrets; bool strummed; };
-    Event update(State s, const uint32_t* map, bool guitar) {
-        if (!guitar) raised = armed = false;
+    Event update(State s, const uint32_t* map, bool guitar, int tiltThreshold = 200) {
+        if (!guitar || tiltThreshold == 0) raised = armed = false;
         else if (s.tilt < 130) { armed = true; raised = false; }
-        else if (armed && s.tilt >= 200) raised = true;
+        else if (armed && s.tilt >= std::clamp(tiltThreshold, 140, 250)) raised = true;
         if (raised) s.buttons |= ORBIS_PAD_BUTTON_TOUCH_PAD;
         uint32_t pressed = s.buttons & ~last;
         int now = lanes(s.buttons, map);

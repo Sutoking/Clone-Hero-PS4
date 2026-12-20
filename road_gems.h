@@ -27,15 +27,16 @@ static void drawStarPowerWingsAA(uint32_t* fb, float cx, float cy, float rx, flo
 // pixel centres. Width and lateral displacement vary with depth even within
 // one gem. Separating height from depth keeps the top of the cylinder level.
 static void drawRoadGem(uint32_t* fb, int lane, double p, uint32_t laneColor,
-                        bool hopo, bool tap, bool star, bool missed) {
+                        bool hopo, bool tap, bool star, bool missed, int sizePercent = 100) {
     using namespace highway;
     const float cx = W * .5f + offset(lane, p), cy = y(p);
-    const float scale = width(p) / bottom;
+    const float size = gemScale(sizePercent);
+    const float scale = width(p) / bottom * size;
     // Grow both radii linearly, retaining R2's far and near silhouettes.
     const float rx = 64.f * scale;
     constexpr float farScale = float(top) / bottom;
     constexpr float farRadius = 64.f * farScale * (.245f + .175f * farScale);
-    const float ry = farRadius + float(p) * (64.f * .42f - farRadius);
+    const float ry = (farRadius + float(p) * (64.f * .42f - farRadius)) * size;
     const float lean = (lane - 2) * slope / 5.f;
     const uint32_t ink = C(8, 11, 20), white = C(250, 254, 255);
     const uint32_t body = missed ? C(76, 80, 92) : laneColor;
@@ -57,7 +58,7 @@ static void drawRoadGem(uint32_t* fb, int lane, double p, uint32_t laneColor,
             float v = z / b;
             float axial = std::clamp(b + .5f - std::abs(z), 0.f, 1.f);
             if (axial <= 0) continue;
-            float local = a + slope * z * radius * (64.f / bottom);
+            float local = a + slope * z * radius * (64.f / bottom) * size;
             float edge = std::max(0.f, std::abs(z) - .5f * (1.f - axial)) / b;
             float extent = local * std::sqrt(std::max(0.f, 1.f - edge * edge));
             float x = cx + z * lean;
@@ -99,17 +100,18 @@ static void drawRoadGem(uint32_t* fb, int lane, double p, uint32_t laneColor,
 // Capturing a narrow strip also works for a different background every frame.
 struct HighwayFade {
     static constexpr int x0 = W / 2 - 200, w = 400, y0 = highway::farY - 20;
-    uint32_t saved[highway::fadeHeight + 20][w];
-    void begin(const uint32_t* fb) {
-        int y = y0;
-        for (auto& row : saved) memcpy(row, fb + (y++) * W + x0, sizeof(row));
+    uint32_t saved[highway::maxFade + 20][w];
+    int length = highway::fadeHeight;
+    void begin(const uint32_t* fb, int pixels = highway::fadeHeight) {
+        length = std::clamp(pixels, 0, highway::maxFade);
+        for (int i = 0; i < length + 20; ++i)
+            memcpy(saved[i], fb + (y0 + i) * W + x0, sizeof(saved[i]));
     }
     void finish(uint32_t* fb) {
-        int y = y0;
-        for (auto& row : saved) {
-            int a = highway::alpha(y);
-            uint32_t* dst = fb + (y++) * W + x0;
-            for (int x = 0; x < w; ++x) dst[x] = lerpCol(row[x], dst[x], a);
+        for (int i = 0; i < length + 20; ++i) {
+            int a = highway::alpha(y0 + i, length);
+            uint32_t* dst = fb + (y0 + i) * W + x0;
+            for (int x = 0; x < w; ++x) dst[x] = lerpCol(saved[i][x], dst[x], a);
         }
     }
 };

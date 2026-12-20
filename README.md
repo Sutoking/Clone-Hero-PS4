@@ -1,24 +1,60 @@
-# Clone Hero PS4 • Riffmaster R5
+# Clone Hero PS4 • Riffmaster R6
 
-R5 supports six recorded stereo guitar sounds for misses and overstrums. It keeps the shuffle, cooldown, adaptive volume, timing and highway motion from [R4](https://github.com/Sutoking/Clone-Hero-PS4/tree/4a95114e1eef20c77fac5f13acee56b730f15d7f). This fork of [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4) supports the PlayStation PDP Riffmaster. R5 was cross-compiled and tested on a development host. Console audio levels, frame pacing and latency still need a hardware playthrough.
+R6 gives the PlayStation PDP Riffmaster a new Home screen, a Quickplay browser and seven groups of settings. You can pause a song, change how it looks, sounds or judges hits, then pick up where you left off. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4). Console audio levels, frame pacing and latency still need a hardware playthrough.
 
-## Try it on a PS4
+## Install alongside R5
 
 1. Set the guitar's switch beside the charging port to **PS4**, insert its USB receiver and press the PS button. Check that the guitar controls the dashboard.
-2. Install `CloneHero-Riffmaster-1.63-R5.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R5**. Its title ID is `RIFM01634`. If you see a prompt to replace your original game, cancel and check the filename.
-3. Press **Options** on the title screen to enter **Input Test**. A DualShock 4 works for this too. Set the controller down after entering the test so its buttons don't confuse the readings.
-4. Press each fret on both rows. The corresponding G, R, Y, B and O boxes should light. Hold green and orange together, then strum once down and once up. Both counters should increase by one. Release everything and check that no fret stays lit.
-5. Press **Options** to leave the test. Select Quickplay with green, choose a song and verify the same notes in play. The default preset requires strumming. Red goes back in menus. Options pauses during a song.
+2. Install `CloneHero-Riffmaster-1.63-R6.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R6**. Its title ID is `RIFM01635`. If prompted to replace an older release, cancel and check the filename.
+3. On **Home**, press **Options** to open **Input Test**. A DualShock 4 works too. Set the controller down so its buttons don't affect the readings.
+4. Press each fret on both rows. Check that G, R, Y, B and O light up. Hold green and orange together, then strum once down and once up. Both counters should increase by one. Release everything and check that no fret stays lit.
+5. Press **Options** again. Open **Quickplay** with green, choose a song and difficulty, then press green to start.
 
-R5 installs alongside R4 (`RIFM01633`), R3 (`RIFM01632`), R2 (`RIFM01631`) and R1 (`RIFM01630`). They share songs and backgrounds. R5 writes its own settings to `/data/GH/riff5_settings.ini` and scores to `/data/GH/riff5_stats.ini`. On first launch it looks for settings from R4, then R3, R2 and R1. It preserves calibration, control bindings, highway speed, feedback mode, volume and cooldown. R3's 25% pick level becomes 65% for the new guitar. Other R3 volume values carry over, including zero.
+R5 (`RIFM01634`) can stay installed. R6 imports R5 settings and play statistics on first use, then saves its own changes to `/data/GH/riff6_settings.ini` and `/data/GH/riff6_stats.ini`. It leaves R5's save files alone. Both releases use the same songs and backgrounds, so deleting a song folder affects both.
 
-## Miss feedback in R5
+## Get around with the guitar
 
-Try **Settings → Audio / Timing**. Start with **Auto**, **65%** and **500 ms**. If a long run of misses gets distracting, increase the cooldown to 750 ms. If a single miss gets buried, raise the volume.
+| Riffmaster | DualShock 4 | Action |
+| --- | --- | --- |
+| Strum up or down | D-pad up or down | Move through a list |
+| Green | Cross | Open, select or confirm |
+| Red | Circle | Go back or cancel |
+| Yellow / blue | Triangle / Square | Decrease / increase a setting |
+| Orange | L1 | Restore the selected setting's default where available |
+| Options | Options | Open Input Test from Home or Settings, open song actions in Quickplay, or pause during play |
 
-- **Miss Guitar Volume** shows **(WAV)** for recordings or **(Synth)** for the built-in sounds. It changes in 5% steps. Press **Cross** to preview one sound at the current volume. This works in any mode.
-- **Miss Sound Cooldown** ranges from 300 to 1,000 ms in 50 ms steps. Press **Cross** to reset it to 500 ms. A miss or overstrum during the cooldown still counts for scoring. It neither resets the timer nor queues a sound. Once the timer expires, the next error can play a sound even during a long run of misses.
-- **Miss Feedback** controls which parts of the mix change. Use left and right to select a mode.
+**Quickplay.** Choose a track with green. Strum to choose difficulty and use yellow or blue to choose a chapter where available. In the song list, Options opens the browser, sort and song actions. Yellow rescans the library. Blue marks or unmarks a song.
+
+**Deleting songs.** Marks follow each song's path as you sort. Rescanning clears all marks. Options lets you delete one folder or the marked folders. The confirmation starts on **Cancel**. Only move to delete if you want to remove the files from storage. Built-in songs, chapter entries and songs that share files are protected.
+
+**Downloads.** Find charts in Enchor.us and Rhythmverse, or open MyLiveWallpapers for video backgrounds. The three stores share one entry on Home.
+
+**Pause → Quick Settings.** Adjust note speed, gem size, hit flames, timing, calibration offset, miss FX volume, cooldown or crowd volume. Resume to try the changes without restarting the song. After the song, check **Results** for strum timing.
+
+## Settings
+
+| Group | What you can change |
+| --- | --- |
+| Gameplay | Default difficulty, timing preset, hit window (±40 to ±150 ms), fret and HOPO grace (0–100 ms each), All-Taps and Autoplay (bot play). Choosing a timing preset resets all three timing overrides. |
+| Highway | Note speed (75–150%), gem size (80–120%), fade-in distance (0–150 px), surface opacity, hit flames, skins and shuffle. |
+| Audio | Calibration offset, miss feedback, miss FX and crowd volumes, cooldown, pitch variation, level variation and guitar dip. Press green on either volume row to preview it. |
+| Controller | Input Test, saved input source, tilt threshold (Off or 140–250), whammy gain (50–150%), whammy dead zone (0–50%) and button remapping. |
+| Appearance | Theme colours, HUD, lyrics and menu motion. |
+| Videos | Backdrop, video pool, selection, playback priority, viewer, rescan and Home poster. |
+| Library | Setlist or four-column album grid, sort order, song rescan and player guide. |
+
+## Miss feedback and crowd audio
+
+Start in **Settings → Audio** with **Auto**, **65%** miss volume and a **500 ms** cooldown. If a run of misses gets distracting, try 750 ms. If a single miss gets buried, raise the miss volume.
+
+| Setting | Range | Default | Effect |
+| --- | --- | --- | --- |
+| Miss volume | 0–100% | 65% | Sets the guitar cue level. Green previews a cue in any feedback mode. |
+| Miss cooldown | 300–1,000 ms | 500 ms | Sets the minimum gap between cues. Errors during the gap count for scoring without extending the timer or queuing a sound. |
+| Pitch variation | ±0–4% | ±2% | Randomly changes tuning and clip duration on each cue. |
+| Level variation | ±0–10% | ±6% | Varies the picking level on each cue. Set both variations to zero for repeatable playback of each clip. |
+| Guitar dip | 0–100% | 50% | Controls the brief dip on a separate guitar track. At 0% the guitar stays at its usual level. At 100% it fades to silence. |
+| Crowd volume | 0–100% | 100% | Controls the end-of-song cheer independently. Green previews it. 100% matches R5's mix. |
 
 | Mode | Separate guitar and backing tracks | Single mix or no separate guitar |
 | --- | --- | --- |
@@ -27,29 +63,29 @@ Try **Settings → Audio / Timing**. Start with **Auto**, **65%** and **500 ms**
 | Stem Fade Only | Brief guitar fade | No audio change |
 | Off | No audio change | No audio change |
 
-The game loads the six sounds once at startup and plays each once per shuffle. It avoids an immediate repeat when it reshuffles. Each play varies pitch and strength slightly. The mixer uses the recent music level to set the volume at the start of each sound. Both channels share the same tuning, playback position and volume so the recording keeps its stereo image.
+The game loads the six sounds once at startup and plays each once per shuffle. It avoids an immediate repeat when it reshuffles. The mixer uses the recent music level to set the volume at the start of each sound. Both channels share the same tuning, playback position and volume so the recording keeps its stereo image.
 
-On songs with a dedicated guitar track, Auto and Stem Fade Only lower just that track by up to 6 dB. It starts recovering after 150 ms or when you land the next hit, whichever comes first.
+In Auto and Stem Fade Only, the guitar starts recovering after 150 ms or when you land the next hit, whichever comes first. The backing tracks stay at their usual level.
 
 ## Highway and timing
 
-**Highway motion.** R2's projection accelerated the notes as they approached the strike line. R3 keeps the depth fade and lane perspective but moves the centres, beat lines, sustain ends and gem radii linearly with song time. At Expert 100%, a gem travels 683 vertical pixels in 1.30 seconds. That works out to 8.76 pixels per frame at a steady 60 Hz. On a slow highway a missed note stays visible as it travels beyond the targets. Section jumps now skip notes whose hit windows have already closed.
+**Highway motion.** At Expert 100%, a gem travels 683 vertical pixels in 1.30 seconds. That works out to 8.76 pixels per frame at a steady 60 Hz. Notes, beat lines and sustain ends move at constant speed. Missed notes travel past the targets. Section jumps skip notes whose hit windows have already closed.
 
 **Strum timing.** The results screen shows the median offset and counts successful required strums as early, within 15 ms or late. The time comes from the strum itself, even for a chord completed during fret grace. HOPOs, taps, All-Taps and bot hits are excluded. This is a summary of the hits you landed. It cannot isolate TV latency from your playing or the chart offset. Compare several familiar charts before changing calibration.
 
-## Tuning R5
+### Tune one thing at a time
 
-Start with a familiar Expert track at 100% speed, Standard timing and **All-Taps off**. Leave calibration where it was for the first comparison. Change one setting at a time.
+Start with a familiar Expert track at 100% speed, Standard timing and **All-Taps off**. Leave calibration where it was for the first comparison.
 
-- **Settings → Highways → Highway Note Speed / Hyperspeed** changes the read time from 75% to 150% speed in 5% steps. Left and right adjust it. Cross resets to 100%. Expert shows 1.30 seconds of travel at 100%, including the fade.
-- **Settings → Audio / Timing → Hit Timing** changes the early and late windows. Tight uses R1's window sizes with the new mechanics. Standard is the default. These are tuning choices for this fork. Exact parity with any other game's timing engine hasn't been measured.
-- **Audio Latency Calibration Offset** moves the whole window. Adjust it if hits consistently land early or late. Speed only changes the view.
+- **Highway → Note speed** changes how long you see a note before it reaches the targets. The song tempo and hit window stay the same.
+- **Audio → Calibration** moves the whole window by up to 250 ms in either direction. Positive values move the target later. Adjust it if hits consistently land early or late.
+- **Gameplay → Timing preset** restores the hit window and both grace periods together. Standard is the default. To fine-tune one value, select a preset first, then change that value.
 
-| Timing | Easy | Medium | Hard | Expert | Fret grace after strum |
-| --- | --- | --- | --- | --- | --- |
-| Tight | ±85 ms | ±78 ms | ±74 ms | ±70 ms | 20 ms |
-| Standard | ±95 ms | ±88 ms | ±84 ms | ±80 ms | 32 ms |
-| Relaxed | ±105 ms | ±98 ms | ±94 ms | ±90 ms | 40 ms |
+| Preset | Easy | Medium | Hard | Expert | Fret grace | HOPO grace |
+| --- | --- | --- | --- | --- | --- | --- |
+| Tight | ±85 ms | ±78 ms | ±74 ms | ±70 ms | 20 ms | 30 ms |
+| Standard | ±95 ms | ±88 ms | ±84 ms | ±80 ms | 32 ms | 45 ms |
+| Relaxed | ±105 ms | ±98 ms | ±94 ms | ±90 ms | 40 ms | 55 ms |
 
 A strum must land in the window. If the frets arrive slightly later, grace applies only to the same note. A second strum remains a separate input. Single notes allow lower frets to stay anchored. Chords require the exact shape. Open bars use no frets.
 
@@ -60,13 +96,13 @@ A strum must land in the window. If the frets arrive slightly later, grace appli
 | White ring | Tap even without a streak, or strum. |
 | Cyan points | Star Power phrase or active Star Power. Read the centre as usual. |
 
-Fret presses and releases are timestamped alongside strums. A strum immediately following a hammer-on or tap can complete that gesture once. A valid next note takes priority. Notes, sustain ribbons and beat lines share a projection. They fade in at the top, and beat lines follow tempo changes. The software renderer evaluates each moving gem at its current depth.
+Fret presses and releases are timestamped alongside strums. HOPO grace lets a strum immediately following a hammer-on or tap complete that gesture once. A valid next note takes priority. Notes, sustain ribbons and beat lines share a projection. They fade in at the top, and beat lines follow tempo changes. The software renderer evaluates each moving gem at its current depth.
 
 The readers preserve authored lower difficulties. The five-fret path reads natural HOPOs, forced notes, taps, open sustains and authored Star Power spans. Both `hopo_frequency` and `eighthnote_hopo` are supported. The upstream fallbacks for missing difficulties, missing Star Power and missing chart data still apply. See the [chart and MIDI format references](https://github.com/TheNathannator/GuitarGame_ChartFormats/tree/3d3640574821e1f7f0ec4be70627893aa88fdff6/docs/Chart-File-Formats).
 
 ## If the guitar stays silent
 
-In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. The selection lasts until you change it or restart the app. The DualShock remains available in every mode.
+In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R6 saves your input source for the next launch. The DualShock remains available in every mode.
 
 | Method | What it tries |
 | --- | --- |
@@ -90,7 +126,9 @@ If one works, exit the test with Options and play using that method. If all fail
 | Strum bar | Up and Down |
 | P1 with its default R3 binding, tilt, or DS4 R2 | Star power when charged |
 | Whammy | Sustained star power notes when analog data is available |
-| Options | Input Test on the main menu, pause in play |
+| Options | Input Test on Home or Settings, pause in play |
+
+Under **Settings → Controller**, press green on a fret binding, then press the desired button. Assigning a button already used by another fret swaps the two bindings. Options cancels. Tilt requires the guitar Star Power shortcut. Lower the neck after changing its threshold. If the whammy bar registers at rest, raise its dead zone before adjusting gain. Input Test shows the raw signal.
 
 The normal and solo rows feed the same five lanes. Class-specific data supplies extra fret bits, tilt and whammy when the system provides it. A native port with only standard button aliases may provide digital controls alone. The direct USB path reads report 1 on interface 3, endpoint `0x81` for `0e6f:024a` only. It does not reset devices or use headset interfaces. Xbox and PS5-mode receivers are outside this build's target.
 
@@ -98,7 +136,7 @@ The input worker polls independently of the 512-sample audio buffer. Separate US
 
 ## Building with recorded misses
 
-This repository includes the loader. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
+The R5 recordings work unchanged in R6. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
 
 After setting up the toolchain below, run the build with the folder's absolute path.
 
@@ -106,13 +144,20 @@ After setting up the toolchain below, run the build with the folder's absolute p
 MISS_SAMPLES_DIR=/absolute/path/to/misses ./build_pkg.sh
 ```
 
-The builder checks the WAVs and copies them into the package. No separate audio installation is needed on the PS4. Leaving `MISS_SAMPLES_DIR` unset builds with the six R4 synth sounds. If any recording fails to load on the console, the whole set falls back to those sounds. Check the volume row in Audio / Timing to confirm which set loaded.
+The builder checks the WAVs and copies them into the package. No separate audio installation is needed on the PS4. Leaving `MISS_SAMPLES_DIR` unset builds with the six R4 synth sounds. If any recording fails to load on the console, the whole set falls back to those sounds. Check the miss volume row in Settings → Audio to confirm which set loaded.
+
+## Menu fonts
+
+The package includes glyph masks for **Barlow Condensed Bold Italic** headings and **DM Sans Bold** text in `ui/letters.dat`. Both fonts use the SIL Open Font License. See [Barlow OFL](ui/Barlow-OFL.txt) and [DM Sans OFL](ui/DM-Sans-OFL.txt).
+
+The checked-in masks are ready to build. To regenerate them with Python 3 and Pillow, put `barlow-condensed/BarlowCondensed_700Bold_Italic.ttf` and `dm-sans/DMSans_700Bold.ttf` under a common font directory and run `python3 ui/bake_fonts.py /path/to/font-directory`.
 
 ## Build and verify
 
 The upstream 1.63 tag points to a tree whose build version is 1.22. This branch imports the separate [1.63 release source archive](https://github.com/rieuxmin/Clone-Hero-PS4/releases/tag/1.63) before the Riffmaster changes.
 
 - Source archive SHA-256 `dbe165cad12f55816b613c25e73bf42c0052a0b155248c7dcf876189e4840059`
+- R6 test PKG with local WAVs, SHA-256 `c1b2f9588a19638861a0672499c589f8b77bd25fe0451339a97c7dcb2cbcfa14` (9,830,400 bytes).
 - R5 test PKG with local WAVs, SHA-256 `586f830920afb955a36de6f71624f8e01848535c178feec48e09620c17554b14` (8,585,216 bytes). Different recordings change this hash.
 - R4 test PKG SHA-256 `079622a0d078b50a9b0f1a279b0f7d035d8bbb311121f9c14867da60a8e4d9b5` (7,929,856 bytes).
 - R3 test PKG SHA-256 `51bc87d287aca1de5af66859c3d4a14bf2c8aaf0935057df2911fb3ad7555e80` (7,798,784 bytes).
@@ -126,10 +171,16 @@ export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 ./build_pkg.sh
 ./tests/run.sh
-"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R5.pkg
+"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R6.pkg
 ```
 
-The host tests use real OpenOrbis types and simulated device calls. They exercise all 1,024 two-row fret combinations, invalid reports, both strum directions, tilt hysteresis, nine notes in the scoring engine, multiple users, reconnects, native and USB selection, timeout cleanup and a busy USB interface. R2 adds tests for timing boundaries, strum grace, HOPO chains, taps, real file parsing, tempo changes and the highway projection at every speed setting. R3 adds velocity checks for all five lanes and 64 difficulty/speed combinations, section jumps and manual timing statistics. R4 tests cover all 15 cooldown settings, mixed and separate tracks, all six guitar sounds, shuffling, pitch and level variation, gain, headroom and stopping playback. R5 adds tests for stereo channel isolation, clip length limits, incompatible WAVs, playback at minimum cooldown and whole-set fallback. Run them after building so the downloaded `dr_wav.h` is present. The R5 test package passed 29 package checks. All 31 non-metadata files, including the six recordings, matched the staging files after extraction. These checks cannot establish boot or hardware compatibility.
+Run the host tests after building so the downloaded `dr_wav.h` is present. They use OpenOrbis types and simulated device calls.
+
+- **Input** covers all 1,024 two-row fret combinations, strum directions, tilt, invalid reports, multiple users, reconnects, native and USB input, timeouts and a busy USB interface.
+- **Gameplay and display** cover timing boundaries, chords, HOPOs, taps, chart and MIDI parsing, section jumps, timing statistics, highway motion at all 64 difficulty/speed combinations, menu options and screen rendering.
+- **Audio** covers all 15 cooldowns, mixed and separate tracks, gain and headroom, stereo channels, clip lengths, incompatible WAVs, whole-bank fallback, pitch and level ranges, crowd volume and guitar dip.
+
+The R5 test package passed 29 package checks. All 31 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
 
 ### Input references
 
@@ -137,44 +188,29 @@ The host tests use real OpenOrbis types and simulated device calls. They exercis
 - [OpenOrbis Pad interface](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/blob/master/include/orbis/Pad.h) and [shadPS4 class data layout](https://github.com/shadps4-emu/shadPS4/blob/main/src/core/libraries/pad/pad.h)
 - [PDP PlayStation guitar quick start](https://cdn.turtlebeach.com/device/qig/riffmaster/riffmaster_410-1674-v1.pdf)
 
-The upstream game remains under GPLv3. See [LICENSE](LICENSE). This fork changes input, the title-screen panel, chart loading, scoring, rendering, audio feedback, settings, packaging and tests. The following installation notes come from the upstream release.
+The upstream game remains under GPLv3. See [LICENSE](LICENSE). This fork changes input, the title-screen panel, chart loading, scoring, rendering, audio feedback, settings, packaging and tests. The upload and video tools come from the upstream release.
 
-## Installing Songs via FTP
+## Add songs over FTP
 
-Songs can also be transferred wirelessly over your local home network using the PS4's built-in GoldHEN FTP server:
+1. On your home network, open **Settings → GoldHEN → Server Settings** and enable **FTP Server**. The default port is `2121`.
+2. Find the PS4's IP address in **Settings → Network → View Connection Status**.
+3. Connect with FileZilla or WinSCP and copy song folders or `.sng` files into `/data/GH/`. On Linux or WSL2 you can also run the command below with your PS4's address and your own songs directory.
+4. Open **Quickplay** and press yellow to rescan.
 
-### 1. Enable FTP on your PS4
-1. Turn on your PS4 and ensure GoldHEN is loaded.
-2. Go to **Settings > GoldHEN > Server Settings**.
-3. Enable **FTP Server** (default port is `2121`).
-4. Note your PS4's Local IP address by checking **Settings > Network > View Connection Status** (e.g. `192.168.1.145`).
-
-### 2. Transfer the Songs
-From your Linux or WSL2 terminal, run:
 ```bash
 ./upload_songs_to_ps4.sh 192.168.1.145 /path/to/my_songs
 ```
-Or use FileZilla / WinSCP (`Host`: PS4 IP, `Port`: `2121`, `Anonymous` login) and drag song folders or `.sng` files into `/data/GH/`.
 
----
+## Video backgrounds
 
-## Real 60 FPS Space & Galaxy Background MP4 Videos
+To fetch and encode the upstream set of NASA and ESA/Hubble videos at 1920×1080 and 60 fps, run the included downloader.
 
-Clone Hero PS4 v1.42 sources **20 real public-domain astronomical videos** from NASA Goddard Space Flight Center (`images-assets.nasa.gov`) and ESA/Hubble (`cdn.esahubble.org`) and encodes them at **1080p 60 FPS** (`fps=60`) so there is zero 30fps-vs-60fps frame judder against the 60 FPS highway.
-
-### 1. Downloading the 20 Real 60 FPS NASA/ESA Space MP4s
-Run the included downloader & 60 FPS encoder script:
 ```bash
-chmod +x download_space_backgrounds.sh
-./download_space_backgrounds.sh
+bash download_space_backgrounds.sh
 ```
-This downloads all 20 real NASA/ESA space videos (`space_01_black_hole_accretion_1080p.mp4` through `space_20_ring_nebula_messier57_1080p.mp4`), encodes them at **1920x1080 @ 60 FPS**, and stages them for `/app0/assets/space_backgrounds/` and `/data/GH/space_backgrounds/`.
 
-### 2. Converting Your Own User MP4 Videos at 60 FPS
-Use `convert_video_backgrounds.sh` to encode your own custom videos at 1920x1080 @ 60 FPS:
+To convert your own videos, run the converter and upload the resulting MP4 files to `/data/GH_backgrounds/` over FTP. Open **Settings → Videos** to rescan, preview and select them.
+
 ```bash
 ./convert_video_backgrounds.sh /path/to/input_videos /path/to/output_videos
 ```
-Upload your custom converted `.mp4` files via FTP to `/data/GH_backgrounds/` on your PS4 (managed directly via Settings -> Background MP4 Selector & Viewer).
-
----

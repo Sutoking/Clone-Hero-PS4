@@ -51,14 +51,19 @@ inline bool isGuitar(const std::string& path, const std::string& prefix) {
     return dot != std::string::npos && file.substr(0, dot) == prefix + "guitar";
 }
 
-// One gain per stereo frame. The maximum dip is 6 dB and the envelope
-// always returns to unity, including when the guitarist recovers early.
+// The R5 crowd mix at 100%. Affects both previews and song endings.
+inline float cheerGain(int volume) {
+    return .26f * (std::clamp(volume, 0, 100) / 100.f);
+}
+
+// One gain per stereo frame. Keep the 12 ms attack and 48 ms recovery
+// independent of depth. The default 50% dip matches R5 sample for sample.
 struct GuitarGain {
     static constexpr int full = 2304;
     int level = 0;
-    int step(bool dip) {
+    int step(bool dip, int reduction = 50) {
         level = std::clamp(level + (dip ? 4 : -1), 0, full);
-        return 2 * full - level;
+        return 2 * full - (level * std::clamp(reduction, 0, 100) + 25) / 50;
     }
     static int sample(int value, int gain) {
         return (value * 3 * gain) / (8 * full);
@@ -232,16 +237,16 @@ public:
         const float tau = power > musicPower ? .060f : .30f;
         musicPower += (power - musicPower) * (frames / (rate * tau + frames));
     }
-    void start(int volume, bool preview = false) {
+    void start(int volume, bool preview = false, int pitch = 2, int strength = 6) {
         if (volume <= 0 || active()) return;
         current = choose();
         cursor = 0;
         // Small variations in tuning, duration and picking strength.
-        step = 1 + .019f * variation();
+        step = 1 + .01f * std::clamp(pitch, 0, 4) * variation();
         const float level = preview ? 3350.f :
             std::clamp(1150.f + .53f * std::sqrt(musicPower), 1500.f, 5750.f);
         const float target = level * (std::min(volume, 100) / float(defaultVolume))
-                             * (1 + .065f * variation());
+                             * (1 + .01f * std::clamp(strength, 0, 10) * variation());
         gain = std::min(target / clips[current].rms, 19500.f / clips[current].peak);
     }
     void mix(short* stereo, int frames) {

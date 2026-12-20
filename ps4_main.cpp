@@ -1068,6 +1068,11 @@ static void drawOfficialCloneHeroLogo(uint32_t* fb, int centerX, int topY) {
 }
 
 #include "highway.h"
+#include "ui/screens.h"
+static int g_gemSize=100, g_fadePixels=100, g_surfaceOpacity=100, g_hitFlames=1;
+static std::atomic<int> g_cheerVolume{100}, g_missPitch{2}, g_missVariation{6}, g_stemReduction{50};
+static std::atomic<int> g_tiltThreshold{200}, g_whammyDeadzone{0}, g_whammyGain{100};
+static menu::Options g_extra;
 static constexpr int HIT_Y = highway::hit, HORIZON_Y = highway::farY;
 static constexpr int TOP_W = highway::top, BOT_W = highway::bottom;
 static const int HUD_X = 1180, HUD_Y = 392, HUD_W = 308, HUD_H = 86;
@@ -2260,6 +2265,10 @@ static bool loadBackgroundToFb(uint32_t* fb, const std::string& path) {
     return true;
 }
 
+static uint32_t g_stageBackdrop[W * H];
+static bool g_opaqueDeck = true;
+static int g_cachedFade = highway::fadeHeight;
+
 static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
     theme = ((theme % NUM_HIGHWAYS) + NUM_HIGHWAYS) % NUM_HIGHWAYS;
     bool loadedCustomBg = false;
@@ -2272,7 +2281,7 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
     bgCandidates.push_back("/mnt/usb0/GH/background.jpg");
 
     for (const auto& cand : bgCandidates) {
-        if (loadBackgroundToFb(g_stageCacheFb[0], cand)) {
+        if (loadBackgroundToFb(g_stageBackdrop, cand)) {
             loadedCustomBg = true;
             break;
         }
@@ -2280,19 +2289,19 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
 
     if (loadedCustomBg) {
         for (int y = 0; y < H; y++) {
-            uint32_t* row = g_stageCacheFb[0] + (size_t)y * W;
+            uint32_t* row = g_stageBackdrop + (size_t)y * W;
             for (int x = 0; x < W; x++) {
                 row[x] = lerpCol(row[x], g_themeBgSecondary, 95);
             }
         }
     } else {
-        gradRectV(g_stageCacheFb[0], 0, 0, W, HORIZON_Y, g_themeBgPrimary, g_themeBgSecondary);
-        gradRectV(g_stageCacheFb[0], 0, HORIZON_Y, W, H - HORIZON_Y, g_themeBgSecondary, C(2, 4, 10));
+        gradRectV(g_stageBackdrop, 0, 0, W, HORIZON_Y, g_themeBgPrimary, g_themeBgSecondary);
+        gradRectV(g_stageBackdrop, 0, HORIZON_Y, W, H - HORIZON_Y, g_themeBgSecondary, C(2, 4, 10));
     }
 
-    for (int variant = 1; variant < 3; variant++) {
-        memcpy(g_stageCacheFb[variant], g_stageCacheFb[0], (size_t)W * H * 4);
-    }
+    const int deckAlpha = highway::surfaceAlpha(theme, g_surfaceOpacity);
+    g_opaqueDeck = deckAlpha == 256;
+    g_cachedFade = std::clamp(g_fadePixels, 0, highway::maxFade);
 
     // Attempt to load the active custom highway texture image file (if installed in /app0/assets/highways or /data/GH/highways)
     unsigned char* hwyTex = nullptr;
@@ -2304,10 +2313,9 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
         bool spActive = (variant == 1);
         bool overstrumFlash = (variant == 2);
 
-        uint32_t stageRow[W];
+        memset(fb, 0, (size_t)W * H * 4);
         for (int y = HORIZON_Y; y < H; y++) {
-            int opacity = highway::alpha(y, 80);
-            if (opacity < 256) memcpy(stageRow, fb + y * W, sizeof(stageRow));
+            int opacity = highway::alpha(y, g_cachedFade);
             double p = (double)(y - HORIZON_Y) / (double)(HIT_Y - HORIZON_Y);
             double pClamped = std::clamp(p, 0.0, 1.35);
             float vTex = std::clamp((float)(y - HORIZON_Y) / (float)(H - 1 - HORIZON_Y), 0.0f, 1.0f);
@@ -2377,8 +2385,8 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
                 int ga = (int)(((glowOutW + 1 - gx) * (spActive ? 68 : 34) * pClamped) / std::max(1, glowOutW));
                 int lxOut = curX0 - railW - gx;
                 int rxOut = curX0 + curW + railW - 1 + gx;
-                if ((unsigned)lxOut < (unsigned)W) row[lxOut] = lerpCol(row[lxOut], railGlow, ga);
-                if ((unsigned)rxOut < (unsigned)W) row[rxOut] = lerpCol(row[rxOut], railGlow, ga);
+                if ((unsigned)lxOut < (unsigned)W) row[lxOut] = highway::mixLayer(0, railGlow, ga);
+                if ((unsigned)rxOut < (unsigned)W) row[rxOut] = highway::mixLayer(0, railGlow, ga);
             }
 
             for (int rx = 0; rx < railW; rx++) {
@@ -2411,9 +2419,8 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
 
             // Render Fretboard Deck (unless theme == 5 "Transparent", which keeps background/video visible!)
             float invCurW = 1.0f / (float)std::max(1, curW);
-            int horizonFade256 = (p < 0.10) ? (int)((p / 0.10) * 256.0) : 256;
 
-            if (theme != 5) {
+            if (deckAlpha > 0) {
                 int srcY = hasHwyTex ? std::clamp((int)(vTex * (hwyH - 1)), 0, hwyH - 1) : 0;
                 const unsigned char* texRow = hasHwyTex ? (hwyTex + (size_t)srcY * hwyW * 4) : nullptr;
 
@@ -2449,21 +2456,21 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
                         c = lerpCol(railGlow, c, ((curW - 1 - dx) * 256) / 18);
                     }
 
-                    if (horizonFade256 < 256) {
-                        c = lerpCol(C(6, 10, 18), c, horizonFade256);
-                    }
-                    row[px] = c;
+                    row[px] = highway::mixLayer(0, c, deckAlpha);
                 }
             }
 
+            auto overlay = [&](int x, uint32_t color, int a) {
+                row[x] = highway::mixLayer(row[x], color, a);
+            };
             // Anti-Aliased 3D Lane Divider Grooves with Subtle Specular Ridge (4 dividers between the 5 lanes)
             for (int div = 1; div < 5; div++) {
                 float fx = W * .5f + (div - 2.5f) * highway::width(p) / 5;
                 int ix = (int)fx;
                 uint32_t divHi = spActive ? C(125, 211, 252) : C(148, 163, 184);
-                blendPx(fb, ix - 1, y, C(4, 6, 12), (int)(115 * pClamped));
-                blendPx(fb, ix,     y, divHi,       (int)((spActive ? 135 : 92) * pClamped));
-                blendPx(fb, ix + 1, y, C(4, 6, 12), (int)(115 * pClamped));
+                overlay(ix - 1, C(4, 6, 12), (int)(115 * pClamped));
+                overlay(ix, divHi,       (int)((spActive ? 135 : 92) * pClamped));
+                overlay(ix + 1, C(4, 6, 12), (int)(115 * pClamped));
             }
 
             // High-Resolution Sub-Pixel Anti-Aliased 3D Wound-Steel Guitar Strings
@@ -2482,15 +2489,15 @@ static void buildStageCaches(const char* songBgPath = nullptr, int theme = 0) {
                         uint32_t strBase = spActive ? C(56, 189, 248) : C(118, 130, 150);
                         uint32_t strCol  = lerpCol(strBase, C(248, 250, 255), (int)(spec * 255.0f));
                         float edgeAA = std::clamp((strHalfW - absD) * 1.85f, 0.0f, 1.0f);
-                        blendPx(fb, px, y, strCol, (int)(edgeAA * 215.0f * (0.38f + 0.62f * pClamped)));
+                        overlay(px, strCol, (int)(edgeAA * 215.0f * (0.38f + 0.62f * pClamped)));
                     } else if (absD <= strHalfW + 1.8f) {
                         float sh = 1.0f - (absD - strHalfW) / 1.8f;
-                        blendPx(fb, px, y, C(4, 6, 10), (int)(sh * 110.0f * pClamped));
+                        overlay(px, C(4, 6, 10), (int)(sh * 110.0f * pClamped));
                     }
                 }
             }
             if (opacity < 256)
-                for (int x = 0; x < W; ++x) row[x] = lerpCol(stageRow[x], row[x], opacity);
+                for (int x = 0; x < W; ++x) row[x] = highway::mixLayer(0, row[x], opacity);
         }
 
         // 3. Modern 3D Beveled Titanium & Neon Strikeline Nut Bar at HIT_Y
@@ -3025,7 +3032,7 @@ static void drawSustainActiveFlare(uint32_t* fb, float cx, float cy, double now,
 }
 
 // A short burst leaves the next gem visible on rapid repeated notes.
-static constexpr double flameDuration = .21;
+static constexpr double flameDuration = highway::flameDuration;
 static void drawReceptorHitFlame(uint32_t* fb, float cx, float cy, double ageSec, bool spActive,
                                  uint32_t laneCol = C(245, 158, 11), uint32_t laneBright = C(254, 240, 138),
                                  double now = 0.0, int laneIdx = 0) {
@@ -3146,11 +3153,12 @@ static void drawReceptorHitFlame(uint32_t* fb, float cx, float cy, double ageSec
 #include "road_gems.h"
 
 static void drawOpenNoteBar3D(uint32_t* fb, int curX0, int curW, int curY, double np, bool isStarPower, bool isMissed, bool hopo, bool tap) {
-    int bh = std::max(10, (int)(22.0 * np));
+    const float size = highway::gemScale(g_gemSize);
+    int bh = int(std::max(10, (int)(22.0 * np)) * size + .5f);
     int halfH = bh / 2;
     int x0 = std::max(0, curX0 + 4);
     int x1 = std::min(W - 1, curX0 + curW - 4);
-    int capW = std::max(8, (int)(18.0 * np));
+    int capW = int(std::max(8, (int)(18.0 * np)) * size + .5f);
 
     uint32_t baseCol   = isMissed ? C(68, 72, 82) : (isStarPower ? C(14, 165, 233) : C(168, 85, 247));
     uint32_t brightCol = isMissed ? C(110, 116, 128) : (isStarPower ? C(125, 211, 252) : C(233, 213, 255));
@@ -3258,7 +3266,8 @@ static int64_t g_playSeqCounter = 1;
 
 static void loadSongPlayStats() {
     g_songStatsMap.clear();
-    FILE* f = fopen("/data/GH/riff5_stats.ini", "rb");
+    FILE* f = fopen("/data/GH/riff6_stats.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff5_stats.ini", "rb");
     if (!f) return;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
@@ -3293,7 +3302,7 @@ static void loadSongPlayStats() {
 
 static void saveSongPlayStats() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff5_stats.ini", "wb");
+    FILE* f = fopen("/data/GH/riff6_stats.ini", "wb");
     if (!f) return;
     for (const auto& kv : g_songStatsMap) {
         if (kv.second.playCount > 0 || kv.second.lastPlayedSeq > 0 || kv.second.bestScore > 0) {
@@ -3503,6 +3512,8 @@ static bool collectSongAudioStems(const std::string& songDir, const std::string&
 
 // Recursively delete all files and subdirectories inside a song directory on PS4 storage (/data/GH/...)
 static int removeDirectoryRecursive(const std::string& dirPath) {
+    struct stat self;
+    if (lstat(dirPath.c_str(), &self) != 0 || !S_ISDIR(self.st_mode)) return 0;
     if (dirPath.empty() || dirPath == "/" || dirPath == "/data" || dirPath == "/data/GH" ||
         dirPath == "/data/songs" || dirPath == "/mnt" || dirPath == "/mnt/usb0" ||
         dirPath == "/mnt/usb0/GH" || dirPath.rfind("/app0", 0) == 0) {
@@ -3516,7 +3527,7 @@ static int removeDirectoryRecursive(const std::string& dirPath) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
         std::string full = dirPath + "/" + ent->d_name;
         struct stat st;
-        if (stat(full.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+        if (lstat(full.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
             removedFiles += removeDirectoryRecursive(full);
             rmdir(full.c_str());
         } else {
@@ -3531,6 +3542,12 @@ static int removeDirectoryRecursive(const std::string& dirPath) {
 static bool deleteSongFolderFromDisk(const SongEntry& se, std::string& outStatusMsg) {
     std::string cleanDir = se.dir;
     while (!cleanDir.empty() && cleanDir.back() == '/') cleanDir.pop_back();
+    // Refuse to follow directory links into unrelated folders.
+    for (size_t end=1; end<=cleanDir.size(); ++end) {
+        if (end<cleanDir.size() && cleanDir[end]!='/') continue;
+        struct stat st;
+        if (lstat(cleanDir.substr(0,end).c_str(),&st)!=0 || !S_ISDIR(st.st_mode)) return false;
+    }
 
     if (cleanDir.rfind("/app0", 0) == 0) {
         outStatusMsg = "CANNOT DELETE BUILT-IN /app0 PACKAGE TRACK!";
@@ -4121,7 +4138,6 @@ enum AppState {
     STATE_PEXELS_STORE           = 8
 };
 
-static int settingsCursor = 0;
 static int fretboardTheme = 0; // Index 0..20 into g_highwaySkins[21]
 static bool g_randomHighwayEachSong = false;
 static int g_remapListeningLane = -1; // -1 = not listening, 0..4 = Green..Orange fret capture
@@ -4197,11 +4213,11 @@ static const char* getButtonMaskName(int mask) {
     if (mask == (ORBIS_PAD_BUTTON_R2 | ORBIS_PAD_BUTTON_L2)) return "GUITAR GREEN (R2/L2)";
     if (mask == (ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_R1)) return "GUITAR ORANGE (SQ/R1)";
     if (mask == (ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_L1)) return "R1 / L1 BUMPERS";
-    if (mask & ORBIS_PAD_BUTTON_CROSS)    return "CROSS (X) / BLUE";
+    if (mask & ORBIS_PAD_BUTTON_CROSS)    return "CROSS / GREEN";
     if (mask & ORBIS_PAD_BUTTON_CIRCLE)   return "CIRCLE (O) / RED";
     if (mask & ORBIS_PAD_BUTTON_TRIANGLE) return "TRIANGLE / YELLOW";
-    if (mask & ORBIS_PAD_BUTTON_SQUARE)   return "SQUARE / ORANGE";
-    if (mask & ORBIS_PAD_BUTTON_L1)       return "L1 BUMPER";
+    if (mask & ORBIS_PAD_BUTTON_SQUARE)   return "SQUARE / BLUE";
+    if (mask & ORBIS_PAD_BUTTON_L1)       return "L1 / ORANGE";
     if (mask & ORBIS_PAD_BUTTON_R1)       return "R1 BUMPER";
     if (mask & ORBIS_PAD_BUTTON_L2)       return "L2 TRIGGER";
     if (mask & ORBIS_PAD_BUTTON_R2)       return "R2 TRIGGER";
@@ -4305,7 +4321,7 @@ static pthread_mutex_t g_vorbisMutex = PTHREAD_MUTEX_INITIALIZER;
 static Ps4AudioStream g_audioStems[MAX_AUDIO_STEMS];
 static int g_guitarIndex = -1;
 static int g_numAudioStems = 0;
-static int64_t g_totalFrames = 0;
+static std::atomic<int64_t> g_totalFrames{0};
 static bool g_silentClockFallback = false;
 
 // ============================================================================
@@ -4470,9 +4486,30 @@ static std::atomic<uint32_t> g_head{0}, g_tail{0};
 static int g_audio = -1;
 static riff::Input g_input;
 
+// Publish changes for the input and audio workers from the menu thread.
+static void applyOptions() {
+    using namespace menu;
+    g_gemSize = g_extra.get(Size);
+    g_fadePixels = g_extra.get(Fade);
+    g_surfaceOpacity = g_extra.get(Opacity);
+    g_hitFlames = g_extra.get(Flames);
+    g_cheerVolume.store(g_extra.get(Crowd));
+    g_missPitch.store(g_extra.get(Pitch));
+    g_missVariation.store(g_extra.get(Variation));
+    g_stemReduction.store(g_extra.get(Stem));
+    g_input.mode.store(g_extra.get(Input));
+    g_tiltThreshold.store(g_extra.get(Tilt));
+    g_whammyDeadzone.store(g_extra.get(Deadzone));
+    g_whammyGain.store(g_extra.get(Gain));
+}
+static void applyTiming(Game& game, int diff) {
+    game.setTiming(diff, g_timingProfile, g_extra.get(menu::Window),
+                   g_extra.get(menu::FretGrace), g_extra.get(menu::FollowGrace));
+    game.feedback.cooldownMs = g_missCooldown;
+}
 static void saveUserSettings() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff5_settings.ini", "wb");
+    FILE* f = fopen("/data/GH/riff6_settings.ini", "wb");
     if (!f) return;
     fprintf(f, "highway_theme=%d\n", fretboardTheme);
     fprintf(f, "random_highway=%d\n", g_randomHighwayEachSong ? 1 : 0);
@@ -4499,11 +4536,13 @@ static void saveUserSettings() {
     for (int i = 0; i < 6; i++) {
         fprintf(f, "lane_mask_%d=%d\n", i, g_laneMasks[i].load());
     }
+    g_extra.write(f);
     fclose(f);
 }
 
 static void loadUserSettings() {
-    FILE* f = fopen("/data/GH/riff5_settings.ini", "rb");
+    FILE* f = fopen("/data/GH/riff6_settings.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff5_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff4_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff3_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff2_settings.ini", "rb");
@@ -4520,6 +4559,7 @@ static void loadUserSettings() {
         std::string k = trimStr(line);
         std::string vStr = trimStr(eq + 1);
         int val = atoi(vStr.c_str());
+        if (g_extra.read(k, val)) continue;
         if (k == "highway_theme") fretboardTheme = std::clamp(val, 0, NUM_HIGHWAYS - 1);
         else if (k == "random_highway") g_randomHighwayEachSong = (val != 0);
         else if (k == "timing_profile") g_timingProfile = std::clamp(val, 0, 2);
@@ -4618,6 +4658,7 @@ static void* audioThread(void*) {
         }
 
         if (state != lastState || seekTarget != -999999999LL) {
+            if (lastState == STATE_SETTINGS && state != STATE_SETTINGS) activeCheerPos = CHEER_FRAMES;
             lastState = state;
             guitarGain = {};
             g_missSound.stop();
@@ -4625,7 +4666,7 @@ static void* audioThread(void*) {
         const int cue = g_missRequest.exchange(0);
         const int preview = g_previewRequest.exchange(0);
 
-        // Check if song completion triggered the stadium crowd cheer & applause
+        // Song completion and settings previews share the same crowd mix.
         int curCheerSeq = g_cheerTriggerSeq.load();
         if (curCheerSeq != lastHandledCheerSeq) {
             lastHandledCheerSeq = curCheerSeq;
@@ -4636,7 +4677,7 @@ static void* audioThread(void*) {
         if (state == STATE_PLAYING) {
             int64_t pos = g_submitted.load();
             const bool dip = g_guitarDip.load();
-            if (pos >= 0 && pos < g_totalFrames) {
+            if (pos >= 0 && pos < g_totalFrames.load()) {
                 pthread_mutex_lock(&g_vorbisMutex);
                 if (g_numAudioStems == 1) {
                     int got = g_audioStems[0].read48kStereoFrames(pcmBuf, GRAIN);
@@ -4646,11 +4687,12 @@ static void* audioThread(void*) {
                     // A full song mix never gets filtered or attenuated.
                     outPtr = pcmBuf;
                 } else if (g_numAudioStems > 1) {
+                    const int reduction = g_stemReduction.load();
                     memset(pcmBuf, 0, sizeof(pcmBuf));
                     for (int s = 0; s < g_numAudioStems; ++s) {
                         int got = g_audioStems[s].read48kStereoFrames(stemBuf, GRAIN);
                         for (int f = 0; f < got; ++f) {
-                            int gain = s == g_guitarIndex ? guitarGain.step(dip) : 2 * miss::GuitarGain::full;
+                            int gain = s == g_guitarIndex ? guitarGain.step(dip, reduction) : 2 * miss::GuitarGain::full;
                             for (int channel = 0; channel < 2; ++channel) {
                                 int i = 2 * f + channel;
                                 int sum = pcmBuf[i] + miss::GuitarGain::sample(stemBuf[i], gain);
@@ -4667,9 +4709,9 @@ static void* audioThread(void*) {
 
         if (state == STATE_PLAYING) {
             g_missSound.observe(outPtr, GRAIN);
-            if (cue) g_missSound.start(cue);
+            if (cue) g_missSound.start(cue, false, g_missPitch.load(), g_missVariation.load());
         } else if (state == STATE_SETTINGS && preview) {
-            g_missSound.start(preview, true);
+            g_missSound.start(preview, true, g_missPitch.load(), g_missVariation.load());
         }
         if (g_missSound.active()) {
             if (outPtr == silence) {
@@ -4687,7 +4729,7 @@ static void* audioThread(void*) {
             }
             // Smooth natural volume mixing: comfortable ~26% max volume (sitting warmly behind song finish),
             // with 1.2s cosine swell-in and 2.2s smooth quadratic fade-out tail
-            const float maxCheerVol = 0.26f;
+            const float maxCheerVol = miss::cheerGain(g_cheerVolume.load());
             const int fadeInFrames = 48000 * 120 / 100; // ~1.20s smooth swell
             const int fadeOutFrames = 48000 * 22 / 10;  // ~2.20s natural fade tail
             const int fadeOutStart = CHEER_FRAMES - fadeOutFrames;
@@ -4732,7 +4774,7 @@ static void* instrumentThread(void*) {
         riff::State s = g_input.poll(sticks, guitar);
         uint32_t map[5];
         for (int i = 0; i < 5; ++i) map[i] = g_laneMasks[i].load();
-        const auto e = edges.update(s, map, guitar);
+        const auto e = edges.update(s, map, guitar, g_tiltThreshold.load());
         const int previous = g_held.exchange(e.held);
         if (e.pressed) g_uiPressed.fetch_or(int(e.pressed));
         const uint64_t clock = sceKernelGetProcessTime();
@@ -4748,8 +4790,9 @@ static void* instrumentThread(void*) {
         // Preserve the mixer's original analog response time at a faster input rate.
         if (clock - lastAnalog >= 10000) {
             lastAnalog = clock;
-            float w = playing ? std::max(s.whammy / 255.0f,
-                      extractWhammyFromPad(sticks, sticks.buttons)) : 0.f;
+            float w = playing ? riff::whammyAmount(s.whammy,
+                extractWhammyFromPad(sticks, sticks.buttons),
+                g_whammyDeadzone.load(), g_whammyGain.load()) : 0.f;
             float old = g_whammyAmount.load();
             g_whammyAmount.store(std::clamp(w, old - 0.035f, old + 0.08f));
         }
@@ -4772,17 +4815,20 @@ static void* instrumentThread(void*) {
 static bool g_menuVideoModeActive = false;
 
 static void ensureMenuBackdropVideoOpen(bool forceNextRandom = false) {
+    static bool unavailable=false;
     if (!g_menuBgVideoEnabled) {
-        if (g_menuVideoModeActive) {
+        if (g_menuVideoModeActive || g_mp4Player.isDecodable) {
             g_mp4Player.close();
             g_menuVideoModeActive = false;
         }
         return;
     }
+    if (!forceNextRandom && unavailable) return;
     if (forceNextRandom || !g_menuVideoModeActive || !g_mp4Player.isDecodable) {
         g_mp4Player.close();
         openSongOrDefaultVideo(g_mp4Player, "");
         g_menuVideoModeActive = g_mp4Player.isDecodable;
+        unavailable=!g_menuVideoModeActive;
     }
 }
 
@@ -4884,7 +4930,7 @@ static bool startSongSession(const SongEntry& se, int diffIdx, double customStar
 
     chart = loaded;
     game.reset(&chart, diffIdx, g_timingProfile);
-    game.feedback.cooldownMs = g_missCooldown;
+    applyTiming(game, diffIdx);
 
     // Stage background image fallback: ONLY use dedicated widescreen stage backgrounds,
     // NEVER stretch square album.png/album.jpg/cover.png/cover.jpg as the stage background!
@@ -4990,6 +5036,7 @@ static void drawWallpaperPhotoPreview(uint32_t* fb, int px, int py, int pw, int 
 
 
 #include "riff_panel.h"
+#include "ui/bindings.h"
 
 // ---------------------------------------------------------------- Main Application Loop
 int main() {
@@ -5007,9 +5054,10 @@ int main() {
     initCrowdCheerSound();
     applyControllerPreset(3);
     loadUserSettings();
+    applyOptions();
+    stage::art.load("/app0/assets/ui");
     loadSongPlayStats();
     initStarLookups();
-    initOfficialCloneHeroLogo();
     initBridgeDefaultCatalog();
     buildStageCaches(nullptr, fretboardTheme);
     ensureMenuBackdropVideoOpen(true);
@@ -5026,7 +5074,7 @@ int main() {
     Game g;
 
     int selectedSong = 0;
-    int selectedDiff = 2; // Default to HARD (0=EASY, 1=MEDIUM, 2=HARD, 3=EXPERT)
+    int selectedDiff = g_extra.get(menu::Difficulty);
     bool showDiffModal = false;
     int selectedChapterIdx = 0;
     int pauseCursor = 0;
@@ -5035,22 +5083,14 @@ int main() {
     int resultsCursor = 0;
     int songOutroFrames = 0;
 
-    const char* diffNames[4] = {"EASY", "MEDIUM", "HARD", "EXPERT"};
-    const char* diffDescs[4] = {
-        "3 FRETS (GREEN / RED / YELLOW)  •  RELAXED SPEED",
-        "4 FRETS (GREEN .. BLUE)  •  BALANCED SPEED",
-        "5 FRETS (ALL 5 LANES)  •  FAST HIGHWAY",
-        "5 FRETS (FULL CHART & CHORDS)  •  PRO CLONE HERO SPEED"
-    };
-    const uint32_t diffCols[4] = {C(34, 197, 94), C(250, 204, 21), C(249, 115, 22), C(239, 68, 68)};
 
     const uint32_t col[6]    = {C(22, 196, 46), C(228, 30, 42), C(245, 208, 12), C(30, 118, 242), C(238, 116, 14), C(179, 0, 255)};
     const uint32_t bright[6] = {C(74, 245, 96), C(255, 82, 92), C(255, 242, 75), C(96, 175, 255), C(255, 168, 56), C(216, 115, 255)};
 
-    int mainMenuCursor = 0;
-    const char* mainMenuLabels[6] = {
-        "QUICKPLAY", "ENCHOR.US SONG STORE", "RHYTHMVERSE SONG STORE", "MYLIVEWALLPAPERS BG STORE", "SETTINGS & CALIBRATION", "QUIT"
-    };
+    int mainMenuCursor=0, downloadCursor=0, quickCursor=0;
+    bool downloads=false, testMode=false, guide=false, quick=false;
+    menu::Cursor prefs;
+    std::set<std::string> markedSongs;
     char scanBannerText[128] = "";
     int scanBannerTimer = 0;
     char calibToastText[96] = "";
@@ -5061,67 +5101,109 @@ int main() {
         uint32_t* fb = g_workFb;
         int pressed = g_uiPressed.exchange(0);
         int state = g_appState.load();
-        if (state != STATE_PLAYING && (g_bridgeNeedsCatalogRefresh.exchange(false) || g_rvNeedsCatalogRefresh.exchange(false))) {
-            refreshBridgeInstalledFlags();
-            refreshRhythmverseInstalledFlags();
-            catalog = discoverSongs();
+        stage::Screen ui(fb);
+        ui.frame=g_extra.get(menu::Motion)?int((g_audioTicks.load()%(RATE*60))*60/RATE):0;
+        auto readable=[](uint32_t c,uint32_t fallback,int threshold){
+            return stage::light(c)<threshold?fallback:c;
+        };
+        ui.accent=readable(g_themeTrimSecondary,stage::gold,115);
+        ui.panel=stage::mix(0xff141d2c,g_themeBgSecondary,58);
+        ui.ink=readable(g_themeFontPrimary,stage::text,164);
+        ui.secondary=readable(g_themeFontSecondary,stage::soft,140);
+        auto backdrop=[&](bool home=false){
+            bool video=g_menuBgVideoEnabled && g_menuVideoModeActive && g_mp4Player.isDecodable
+                       && !(home && g_extra.get(menu::Poster));
+            if(video)renderMenuBackdrop(fb);
+            if(!home)ui.paper(video);
+            return video;
+        };
+        auto banner=[&](const std::string& s){
+            snprintf(scanBannerText,sizeof(scanBannerText),"%s",s.c_str());
+            scanBannerTimer=120;
+        };
+        auto sortSongs=[&](){
+            if(catalog.empty())return;
+            auto key=catalog[selectedSong].statKey();
+            sortSongCatalog(catalog,g_songSortMode);
+            for(int i=0;i<int(catalog.size());++i)if(catalog[i].statKey()==key){
+                selectedSong=i;
+                break;
+            }
+        };
+        auto refreshSongs=[&](){
+            markedSongs.clear();
+            selectedSong=selectedChapterIdx=0;
+            g_catalogDirty.store(false);
+            catalog=discoverSongs();
+        };
+        if(state==STATE_MAIN_MENU || state==STATE_SETTINGS){
+            bool bridge=g_bridgeNeedsCatalogRefresh.exchange(false);
+            bool rv=g_rvNeedsCatalogRefresh.exchange(false);
+            if(bridge||rv){
+                refreshBridgeInstalledFlags();
+                refreshRhythmverseInstalledFlags();
+                refreshSongs();
+            }
+            if(state==STATE_MAIN_MENU && g_mlwNeedsBgRefresh.exchange(false))ensureMenuBackdropVideoOpen(true);
         }
-        if (state != STATE_PLAYING && g_mlwNeedsBgRefresh.exchange(false)) {
-            ensureMenuBackdropVideoOpen(true);
+        selectedSong=std::clamp(selectedSong,0,std::max(0,int(catalog.size())-1));
+        auto vertical=[&](int y){
+            return ((pressed&ORBIS_PAD_BUTTON_UP)||y<0)?-1:((pressed&ORBIS_PAD_BUTTON_DOWN)||y>0)?1:0;
+        };
+        if(testMode){
+            g_stickXDelta.store(0);
+            g_stickYDelta.store(0);
+            if(pressed & ORBIS_PAD_BUTTON_OPTIONS)testMode=false;
+            else if(pressed & (ORBIS_PAD_BUTTON_RIGHT|ORBIS_PAD_BUTTON_LEFT))
+                binding::change(menu::Input,(pressed & ORBIS_PAD_BUTTON_LEFT)?-1:1);
+            ui.paper();
+            ui.head("INPUT TEST",riff::modeLabel[g_input.mode.load()]);
+            ui.label(98,356,"Play both rows of frets.",stage::Label,ui.ink,950);
+            ui.label(98,448,"Check the strum bar, tilt and whammy.",stage::Body,ui.secondary,930);
+            ui.label(98,532,"Left / right changes the input source.",stage::Body,ui.secondary,930);
+            ui.foot({{5,"Return"}});
+            drawRiffPanel(fb,true);
+            flip();
+            continue;
         }
 
         // ====================================================================
         // SCREEN 0: CLONE HERO MAIN MENU TITLE SCREEN (WITH 1080P60 VIDEO BACKDROP)
         // ====================================================================
         if (state == STATE_MAIN_MENU) {
-            ensureMenuBackdropVideoOpen(false);
-
-            static bool testMode = false;
-            int stickY = g_stickYDelta.exchange(0);
+            if(!g_extra.get(menu::Poster))ensureMenuBackdropVideoOpen(false);
+            int& cursor=downloads?downloadCursor:mainMenuCursor;
+            cursor=menu::wrap(cursor+vertical(g_stickYDelta.exchange(0)),4);
             g_stickXDelta.store(0);
-            if (pressed & ORBIS_PAD_BUTTON_OPTIONS) {
-                testMode = !testMode;
-                pressed = 0;
-                stickY = 0;
-            }
-            if (testMode) {
-                if (pressed & ORBIS_PAD_BUTTON_RIGHT)
-                    g_input.mode.store((g_input.mode.load()+1) % riff::ModeCount);
-                if (pressed & ORBIS_PAD_BUTTON_LEFT)
-                    g_input.mode.store((g_input.mode.load()+riff::ModeCount-1) % riff::ModeCount);
-                pressed = 0;
-                stickY = 0;
-            }
-            if ((pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0) {
-                mainMenuCursor = (mainMenuCursor - 1 + 6) % 6;
-            }
-            if ((pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0) {
-                mainMenuCursor = (mainMenuCursor + 1) % 6;
-            }
-            if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
-                g_selectedBgDropdownIdx = 0; // Switch to next random video
+            if(pressed & ORBIS_PAD_BUTTON_OPTIONS)testMode=true;
+            else if((pressed & ORBIS_PAD_BUTTON_CIRCLE) && downloads) downloads=false;
+            else if((pressed & ORBIS_PAD_BUTTON_SQUARE) && !g_extra.get(menu::Poster)){
+                g_selectedBgDropdownIdx=0;
+                g_selectedBgUserPath.clear();
                 ensureMenuBackdropVideoOpen(true);
-            }
-            if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                if (mainMenuCursor == 0) {
-                    if (catalog.empty() || g_catalogDirty.exchange(false)) catalog = discoverSongs();
+            }else if(pressed & ORBIS_PAD_BUTTON_CROSS){
+                constexpr int homeAction[]={0,4,-1,5},downloadAction[]={1,2,3,-1};
+                int action=downloads?downloadAction[downloadCursor]:homeAction[mainMenuCursor];
+                if(action<0)downloads=!downloads;
+                if (action == 0) {
+                    if (catalog.empty() || g_catalogDirty.load()) refreshSongs();
                     showDiffModal = false;
                     g_appState.store(STATE_TRACKLIST);
                     flip();
                     continue;
-                } else if (mainMenuCursor == 1) {
+                } else if (action == 1) {
                     initBridgeDefaultCatalog();
                     refreshBridgeInstalledFlags();
                     g_appState.store(STATE_BRIDGE_STORE);
                     flip();
                     continue;
-                } else if (mainMenuCursor == 2) {
+                } else if (action == 2) {
                     initRhythmverseDefaultCatalog();
                     refreshRhythmverseInstalledFlags();
                     g_appState.store(STATE_RHYTHMVERSE_STORE);
                     flip();
                     continue;
-                } else if (mainMenuCursor == 3) {
+                } else if (action == 3) {
                     initMlwCuratedCatalog();
                     refreshMlwInstalledFlags();
                     ensureMlwPreviewWorkerRunning();
@@ -5129,13 +5211,12 @@ int main() {
                     g_appState.store(STATE_MYLIVEWALLPAPERS_STORE);
                     flip();
                     continue;
-                } else if (mainMenuCursor == 4) {
+                } else if (action == 4) {
                     g_remapListeningLane = -1;
                     g_appState.store(STATE_SETTINGS);
-                    settingsCursor = 0;
                     flip();
                     continue;
-                } else if (mainMenuCursor == 5) {
+                } else if (action == 5) {
                     // Clean Orbis OS shutdown: stop audio & decode threads, close handles, and return to PS4 dashboard without crashing
                     saveUserSettings();
                     saveSongPlayStats();
@@ -5151,47 +5232,10 @@ int main() {
                     return 0;
                 }
             }
-
-            // Live 1080p60 MP4 Background Video (20 Real NASA/ESA Space & Galaxies or User MP4s)
-            renderMenuBackdrop(fb);
-
-            // Scaled Official-Style 3D Metallic "CLONE HERO" Logo above the QUICKPLAY button on the left
-            drawOfficialCloneHeroLogo(fb, 336, 36);
-
-            // Left Menu Stack (6 Items below the Clone Hero Logo)
-            for (int i = 0; i < 6; i++) {
-                int by = 248 + i * 72;
-                bool isSel = (i == mainMenuCursor);
-                if (isSel) {
-                    drawSlantedButton(fb, 96, by, 480, 58, 0.16f, C(250, 250, 252), g_themeTrimPrimary, 3);
-                    drawTextHD(fb, 142, by + 15, mainMenuLabels[i], C(14, 18, 28), false, 410);
-                } else {
-                    bool isStore = (i == 1 || i == 2 || i == 3);
-                    uint32_t storeCol = (i == 3) ? C(168, 85, 247) : C(52, 211, 153);
-                    uint32_t storeTxt = (i == 3) ? C(233, 213, 255) : C(167, 243, 208);
-                    drawSlantedButton(fb, 96, by, 480, 58, 0.16f,
-                                      lerpCol(g_themeBgSecondary, C(12, 24, 42), 130),
-                                      isStore ? storeCol : g_themeTrimSecondary, 2);
-                    drawTextHD(fb, 142, by + 15, mainMenuLabels[i],
-                               isStore ? storeTxt : C(226, 232, 240), false, 410);
-                }
-            }
-
-            // Top Right Version + Creator Tag ("by rieuxmin") & Compact Now Playing Card
-            char buildCreatorBuf[96];
-            snprintf(buildCreatorBuf, sizeof(buildCreatorBuf), "%s  •  by rieuxmin", BUILD_FULL_STR);
-            drawTextHDRight(fb, W - 48, 34, buildCreatorBuf, g_themeTrimPrimary, false);
-            borderRect(fb, W - 472, 68, 424, 96, 2,
-                       lerpCol(g_themeBgSecondary, C(12, 20, 34), 125), g_themeTrimPrimary);
-            if (!catalog.empty()) {
-                const SongEntry& previewSong = catalog[selectedSong];
-                drawTextHD(fb, W - 452, 78, previewSong.title.c_str(), C(255, 255, 255), false, 388);
-                drawTextHD(fb, W - 452, 108, previewSong.artist.c_str(), C(186, 200, 218), false, 388);
-            }
-            rect(fb, W - 452, 146, 388, 4, C(28, 42, 64));
-            rect(fb, W - 452, 146, 180, 4, g_themeTrimSecondary);
-            drawRiffPanel(fb, testMode);
-
+            auto status=g_input.snapshot();
+            const char* source=status.usingUsb?"Riffmaster   /   USB":status.guitars?"Guitar   /   PS4":
+                status.special?"Special controller":status.standard?"Controller   /   PS4":"Connect a controller";
+            ui.home(downloads?downloadCursor:mainMenuCursor,downloads,source,int(catalog.size()),backdrop(true));
             flip();
             continue;
         }
@@ -5200,150 +5244,145 @@ int main() {
         // SCREEN 5: REORGANIZED SUB-MENU SETTINGS & BACKGROUND MP4 DROPDOWN
         // ====================================================================
         if (state == STATE_SETTINGS) {
-            static int  g_settingsSubMenu  = 0; // 0=Theme & Videos, 1=Audio & Calib, 2=Gameplay, 3=Controller, 4=User Guide
-            static bool g_bgDropdownOpen   = false;
-            static int  g_bgDropdownCursor = 0;
-            static bool g_videoViewerOpen  = false;
-            static int  g_videoViewerIdx   = 0;
-            static bool g_videoViewerConfirmDelete = false;
-
-            int stickY = g_stickYDelta.exchange(0);
+            static bool g_videoViewerOpen = false, g_bgDropdownOpen = false;
+            static int g_videoViewerIdx = 0, g_bgDropdownCursor = 0;
+            static int videoDeleteCursor = -1; // Closed, Cancel, Delete.
+            static std::vector<std::string> videoPaths, videoChoices;
+            static int spaceVideoCount = 0;
+            static int64_t previewStart = 0;
             int stickX = g_stickXDelta.exchange(0);
+            int stickY = g_stickYDelta.exchange(0);
 
-            if (!g_videoViewerOpen) {
-                ensureMenuBackdropVideoOpen(false);
-            }
-
-            const int subMenuCounts[6] = { 6, 6, 4, 7, 11, 0 };
-            int curSubMenuRows = subMenuCounts[g_settingsSubMenu];
-            int totalBgDropdownItems = getBackgroundDropdownCount();
-
-            // Collect all available MP4 videos for Viewer
-            std::vector<std::string> allAvailableVideos;
-            if (g_videoViewerOpen) {
-                collectBuiltInSpaceMp4Files(allAvailableVideos);
-                collectUserInstalledMp4Files(allAvailableVideos);
-                if (allAvailableVideos.empty()) {
-                    g_videoViewerOpen = false;
-                } else {
-                    g_videoViewerIdx = std::clamp(g_videoViewerIdx, 0, (int)allAvailableVideos.size() - 1);
+            auto videoName = [](const std::string& path) {
+                return path.substr(path.find_last_of("/\\") + 1);
+            };
+            auto cacheVideos = [&](bool all) {
+                videoPaths.clear();
+                if (all || g_bgPoolMode != BG_POOL_USER_INSTALLED)
+                    collectBuiltInSpaceMp4Files(videoPaths);
+                spaceVideoCount = (int)videoPaths.size();
+                if (all || g_bgPoolMode != BG_POOL_BUILTIN_SPACE) {
+                    // Each collector filters its own list by basename.
+                    std::vector<std::string> user;
+                    collectUserInstalledMp4Files(user);
+                    videoPaths.insert(videoPaths.end(), user.begin(), user.end());
                 }
-            }
-
-            // Modal 0: Interactive Background MP4 Fullscreen Viewer & Deletion Studio
-            if (g_videoViewerOpen && !allAvailableVideos.empty()) {
-                const std::string& curVidPath = allAvailableVideos[g_videoViewerIdx];
-                if (g_videoViewerConfirmDelete) {
-                    if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
-                        g_videoViewerConfirmDelete = false;
-                    } else if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                        std::string delPath = curVidPath;
-                        size_t slashPos = delPath.find_last_of("/\\");
-                        std::string baseFn = (slashPos != std::string::npos) ? delPath.substr(slashPos + 1) : delPath;
-                        bool deleted = (unlink(delPath.c_str()) == 0);
-                        if (!baseFn.empty()) {
-                            std::string alt1 = "/data/GH_backgrounds/" + baseFn;
-                            std::string alt2 = "/data/GH/backgrounds/" + baseFn;
-                            if (unlink(alt1.c_str()) == 0) deleted = true;
-                            if (unlink(alt2.c_str()) == 0) deleted = true;
-                        }
-                        if (deleted && g_selectedBgUserPath == delPath) {
-                            g_selectedBgUserPath.clear();
-                            g_selectedBgDropdownIdx = 0;
-                        }
-                        g_videoViewerConfirmDelete = false;
-                        allAvailableVideos.clear();
-                        collectBuiltInSpaceMp4Files(allAvailableVideos);
-                        collectUserInstalledMp4Files(allAvailableVideos);
-                        scanBannerTimer = 180;
-                        if (deleted) {
-                            snprintf(scanBannerText, sizeof(scanBannerText), "DELETED VIDEO FILE FROM DISK: %s", delPath.c_str());
-                        } else {
-                            snprintf(scanBannerText, sizeof(scanBannerText), "CANNOT DELETE READ-ONLY BUILT-IN VIDEO");
-                        }
-                        if (!allAvailableVideos.empty()) {
-                            g_videoViewerIdx = std::clamp(g_videoViewerIdx, 0, (int)allAvailableVideos.size() - 1);
-                            g_mp4Player.open(allAvailableVideos[g_videoViewerIdx]);
-                            g_menuVideoModeActive = g_mp4Player.isDecodable;
-                        } else {
-                            g_videoViewerOpen = false;
-                        }
-                    }
-                } else {
-                    if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_L1)) || stickX < 0) {
-                        g_videoViewerIdx = (g_videoViewerIdx - 1 + (int)allAvailableVideos.size()) % (int)allAvailableVideos.size();
-                        g_menuBgVideoEnabled = true;
-                        g_mp4Player.open(allAvailableVideos[g_videoViewerIdx]);
-                        g_menuVideoModeActive = g_mp4Player.isDecodable;
-                    }
-                    if ((pressed & (ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_R1)) || stickX > 0) {
-                        g_videoViewerIdx = (g_videoViewerIdx + 1) % (int)allAvailableVideos.size();
-                        g_menuBgVideoEnabled = true;
-                        g_mp4Player.open(allAvailableVideos[g_videoViewerIdx]);
-                        g_menuVideoModeActive = g_mp4Player.isDecodable;
-                    }
-                    if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
-                        g_videoViewerConfirmDelete = true;
-                    }
-                    if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                        g_selectedBgUserPath = curVidPath;
-                        g_selectedBgDropdownIdx = g_videoViewerIdx + 1; // 1-indexed (0=auto)
-                        g_menuBgVideoEnabled = true;
+                auto found = std::find(videoPaths.begin(), videoPaths.end(), g_selectedBgUserPath);
+                return found == videoPaths.end() ? -1 : (int)(found - videoPaths.begin());
+            };
+            auto previewVideo = [&]() {
+                g_menuVideoModeActive = g_mp4Player.open(videoPaths[g_videoViewerIdx]);
+                previewStart = g_audioTicks.load();
+            };
+            auto openViewer = [&]() {
+                int currentVideo = cacheVideos(true);
+                if (videoPaths.empty()) {
+                    banner("No MP4 videos found");
+                    return;
+                }
+                g_videoViewerIdx = std::max(0, currentVideo);
+                videoDeleteCursor = -1;
+                g_videoViewerOpen = true;
+                previewVideo();
+            };
+            auto openVideoPicker = [&]() {
+                g_bgDropdownCursor = cacheVideos(false) + 1;
+                videoChoices.clear();
+                videoChoices.push_back("Random");
+                for (int i = 0; i < (int)videoPaths.size(); ++i)
+                    videoChoices.push_back((i < spaceVideoCount ? "Space   " : "User   ") + videoName(videoPaths[i]));
+                g_bgDropdownOpen = true;
+            };
+            auto selectVideo = [&](int idx) {
+                if (idx >= 0) {
+                    const std::string& path = videoPaths[idx];
+                    if ((!g_mp4Player.isDecodable || g_mp4Player.filePath != path) && !g_mp4Player.open(path)) {
                         ensureMenuBackdropVideoOpen(true);
-                        saveUserSettings();
-                        g_videoViewerOpen = false;
-                        snprintf(scanBannerText, sizeof(scanBannerText), "ACTIVE BACKGROUND SET: %s", curVidPath.c_str());
-                        scanBannerTimer = 150;
+                        banner("Could not play this video");
+                        return;
                     }
-                    if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
-                        g_videoViewerOpen = false;
-                        ensureMenuBackdropVideoOpen(true);
-                    }
-                }
-            }
-            // Modal 1: Interactive Background MP4 Dropdown Selector Open
-            else if (g_bgDropdownOpen) {
-                if ((pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0) {
-                    g_bgDropdownCursor = (g_bgDropdownCursor - 1 + totalBgDropdownItems) % totalBgDropdownItems;
-                }
-                if ((pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0) {
-                    g_bgDropdownCursor = (g_bgDropdownCursor + 1) % totalBgDropdownItems;
-                }
-                if (pressed & ORBIS_PAD_BUTTON_L1) {
-                    g_bgDropdownCursor = (g_bgDropdownCursor - 6 + totalBgDropdownItems) % totalBgDropdownItems;
-                }
-                if (pressed & ORBIS_PAD_BUTTON_R1) {
-                    g_bgDropdownCursor = (g_bgDropdownCursor + 6) % totalBgDropdownItems;
-                }
-                if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
-                    // Instant random pick inside dropdown
-                    g_selectedBgDropdownIdx = 0;
+                    g_menuVideoModeActive = true;
+                    g_selectedBgUserPath = path;
+                    g_selectedBgDropdownIdx = idx + 1;
+                } else {
                     g_selectedBgUserPath.clear();
-                    g_menuBgVideoEnabled = true;
-                    ensureMenuBackdropVideoOpen(true);
-                    saveUserSettings();
+                    g_selectedBgDropdownIdx = 0;
                 }
-                if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                    g_selectedBgDropdownIdx = g_bgDropdownCursor;
-                    std::vector<BgDropdownItem> ddItems;
-                    buildBgDropdownList(ddItems);
-                    if (g_selectedBgDropdownIdx > 0 && g_selectedBgDropdownIdx < (int)ddItems.size()) {
-                        g_selectedBgUserPath = ddItems[g_selectedBgDropdownIdx].userFilePath;
-                    } else {
-                        g_selectedBgUserPath.clear();
+                g_menuBgVideoEnabled = true;
+                if (idx < 0) ensureMenuBackdropVideoOpen(true);
+                saveUserSettings();
+                g_videoViewerOpen = g_bgDropdownOpen = false;
+                banner(idx < 0 ? "Random background enabled" : "Background set");
+            };
+
+            const bool videoBack = pressed & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_OPTIONS);
+            const bool videoUp = (pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0;
+            const bool videoDown = (pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0;
+            if (g_videoViewerOpen) {
+                const int count = (int)videoPaths.size();
+                const bool prev = videoUp || (pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_L1)) || stickX < 0;
+                const bool next = videoDown || (pressed & (ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_R1)) || stickX > 0;
+                if (videoDeleteCursor >= 0) {
+                    if (videoBack) {
+                        videoDeleteCursor = -1;
+                    } else if (pressed & ORBIS_PAD_BUTTON_CROSS) {
+                        if (videoDeleteCursor == 1) {
+                            const std::string path = videoPaths[g_videoViewerIdx];
+                            g_mp4Player.close();
+                            g_menuVideoModeActive = false;
+                            if (unlink(path.c_str()) == 0) {
+                                if (g_selectedBgUserPath == path) {
+                                    g_selectedBgUserPath.clear();
+                                    g_selectedBgDropdownIdx = 0;
+                                    saveUserSettings();
+                                }
+                                videoPaths.erase(videoPaths.begin() + g_videoViewerIdx);
+                                banner("Video deleted");
+                            } else {
+                                banner("Could not delete this file");
+                            }
+                            if (videoPaths.empty()) {
+                                g_videoViewerOpen = false;
+                                ensureMenuBackdropVideoOpen(true);
+                            } else {
+                                g_videoViewerIdx = std::min(g_videoViewerIdx, (int)videoPaths.size() - 1);
+                                previewVideo();
+                            }
+                        }
+                        videoDeleteCursor = -1;
+                    } else if (prev || next) {
+                        videoDeleteCursor = 1 - videoDeleteCursor;
                     }
-                    g_menuBgVideoEnabled = true;
+                } else if (videoBack) {
+                    g_videoViewerOpen = false;
                     ensureMenuBackdropVideoOpen(true);
-                    saveUserSettings();
+                } else if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
+                    if (videoPaths[g_videoViewerIdx].rfind("/app0/", 0) == 0)
+                        banner("Built-in videos are read-only");
+                    else
+                        videoDeleteCursor = 0;
+                } else if (pressed & ORBIS_PAD_BUTTON_CROSS) {
+                    if (g_mp4Player.isDecodable) selectVideo(g_videoViewerIdx);
+                    else banner("Could not play this video");
+                } else if (count > 1 && (prev || next)) {
+                    g_videoViewerIdx = (g_videoViewerIdx + count + (prev ? -1 : 1)) % count;
+                    previewVideo();
+                }
+            } else if (g_bgDropdownOpen) {
+                const int count = (int)videoChoices.size();
+                if (videoBack) {
                     g_bgDropdownOpen = false;
-                    snprintf(scanBannerText, sizeof(scanBannerText), "ACTIVE BACKGROUND: %s",
-                             getBackgroundDropdownLabel(g_selectedBgDropdownIdx).c_str());
-                    scanBannerTimer = 150;
-                } else if (pressed & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_OPTIONS)) {
-                    g_bgDropdownOpen = false;
+                } else if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
+                    selectVideo(-1);
+                } else if (pressed & ORBIS_PAD_BUTTON_CROSS) {
+                    selectVideo(g_bgDropdownCursor - 1);
+                } else {
+                    const int step = (pressed & ORBIS_PAD_BUTTON_L1) ? -6 :
+                                     (pressed & ORBIS_PAD_BUTTON_R1) ? 6 :
+                                     videoUp ? -1 : videoDown ? 1 : 0;
+                    g_bgDropdownCursor = (g_bgDropdownCursor + count + step % count) % count;
                 }
             }
-            // Modal 2: Waiting for user to press a controller button for lane g_remapListeningLane
             else if (g_remapListeningLane >= 0 && g_remapListeningLane < 5) {
                 if (pressed & ORBIS_PAD_BUTTON_OPTIONS) {
                     g_remapListeningLane = -1;
@@ -5366,813 +5405,81 @@ int main() {
                     }
                 }
             } else {
-                // L1 / R1 Sub-Menu Tab Switching (6 tabs: 0..5)
-                if (pressed & ORBIS_PAD_BUTTON_L1) {
-                    g_settingsSubMenu = (g_settingsSubMenu - 1 + 6) % 6;
-                    curSubMenuRows = subMenuCounts[g_settingsSubMenu];
-                    settingsCursor = 0;
-                }
-                if (pressed & ORBIS_PAD_BUTTON_R1) {
-                    g_settingsSubMenu = (g_settingsSubMenu + 1) % 6;
-                    curSubMenuRows = subMenuCounts[g_settingsSubMenu];
-                    settingsCursor = 0;
-                }
-
-                if (curSubMenuRows > 0) {
-                    settingsCursor = std::clamp(settingsCursor, 0, curSubMenuRows - 1);
-                    if ((pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0) {
-                        settingsCursor = (settingsCursor - 1 + curSubMenuRows) % curSubMenuRows;
+                using namespace menu;
+                const int dy=vertical(stickY);
+                const int dx=((pressed&(ORBIS_PAD_BUTTON_LEFT|ORBIS_PAD_BUTTON_TRIANGLE))||stickX<0)?-1:
+                             ((pressed&(ORBIS_PAD_BUTTON_RIGHT|ORBIS_PAD_BUTTON_SQUARE))||stickX>0)?1:0;
+                const bool accept=pressed & ORBIS_PAD_BUTTON_CROSS;
+                if(guide){
+                    if(pressed & (ORBIS_PAD_BUTTON_CIRCLE|ORBIS_PAD_BUTTON_OPTIONS))guide=false;
+                }else if(pressed & ORBIS_PAD_BUTTON_OPTIONS)testMode=true;
+                else if(pressed & ORBIS_PAD_BUTTON_CIRCLE){
+                    scanBannerTimer=0;
+                    if(!prefs.back()){
+                        g_appState.store(STATE_MAIN_MENU);
+                        flip();
+                        continue;
                     }
-                    if ((pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0) {
-                        settingsCursor = (settingsCursor + 1) % curSubMenuRows;
-                    }
-                } else {
-                    settingsCursor = 0;
-                }
-
-                if (pressed & ORBIS_PAD_BUTTON_TRIANGLE) {
-                    fretboardTheme = pickRandomHighwayIndex(fretboardTheme);
-                    buildStageCaches(nullptr, fretboardTheme);
-                    saveUserSettings();
-                    scanBannerTimer = 150;
-                    snprintf(scanBannerText, sizeof(scanBannerText), "RANDOM HIGHWAY: [%d/%d] %s",
-                             fretboardTheme + 1, NUM_HIGHWAYS, g_highwaySkins[fretboardTheme].name);
-                }
-                if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
-                    if (g_settingsSubMenu == 1) {
-                        allAvailableVideos.clear();
-                        collectBuiltInSpaceMp4Files(allAvailableVideos);
-                        collectUserInstalledMp4Files(allAvailableVideos);
-                        if (!allAvailableVideos.empty()) {
-                            g_videoViewerOpen = true;
-                            int startIdx = std::clamp(g_selectedBgDropdownIdx > 0 ? (g_selectedBgDropdownIdx - 1) : 0,
-                                                      0, (int)allAvailableVideos.size() - 1);
-                            if (!g_selectedBgUserPath.empty()) {
-                                for (size_t vi = 0; vi < allAvailableVideos.size(); vi++) {
-                                    if (allAvailableVideos[vi] == g_selectedBgUserPath) {
-                                        startIdx = (int)vi;
-                                        break;
-                                    }
-                                }
-                            }
-                            g_videoViewerIdx = startIdx;
-                            g_videoViewerConfirmDelete = false;
-                            g_menuBgVideoEnabled = true;
-                            g_mp4Player.open(allAvailableVideos[g_videoViewerIdx]);
-                            g_menuVideoModeActive = g_mp4Player.isDecodable;
-                        } else {
-                            scanBannerTimer = 120;
-                            snprintf(scanBannerText, sizeof(scanBannerText), "NO MP4 VIDEOS FOUND IN STORAGE");
-                        }
-                    } else {
-                        g_selectedBgDropdownIdx = 0;
-                        g_selectedBgUserPath.clear();
-                        g_menuBgVideoEnabled = true;
+                }else if(dy){
+                    prefs.move(dy);
+                    scanBannerTimer=0;
+                }else if(!prefs.inside){
+                    if(accept || (pressed & ORBIS_PAD_BUTTON_RIGHT))prefs.enter();
+                }else{
+                    Item k=prefs.key();
+                    bool reset=pressed & ORBIS_PAD_BUTTON_L1;
+                    if(accept && k==Test)testMode=true;
+                    else if(accept && k==Guide)guide=true;
+                    else if(accept && k==Volume)g_previewRequest.store(g_missVolume);
+                    else if(accept && k==Crowd)g_cheerTriggerSeq.fetch_add(1);
+                    else if(accept && k>=Green && k<=Orange)g_remapListeningLane=k-Green;
+                    else if(accept && k==Video)openVideoPicker();
+                    else if(accept && k==Viewer)openViewer();
+                    else if(accept && k==RefreshVideos){
+                        discoverUserBgMp4s();
                         ensureMenuBackdropVideoOpen(true);
-                        saveUserSettings();
-                        scanBannerTimer = 140;
-                        snprintf(scanBannerText, sizeof(scanBannerText), "RANDOMIZED SPACE / STAGE VIDEO!");
+                        banner(std::to_string(g_userBgMp4Paths.size())+" installed videos found");
+                    }else if(accept && k==Rescan){
+                        refreshSongs();
+                        banner(std::to_string(catalog.size())+" songs found");
+                    }else if(accept && k==ResetColor)binding::change(k,1);
+                    else if(adjustable(k) && (accept || dx || reset)){
+                        binding::change(k,dx?dx:1,reset);
+                        if(k==Difficulty)selectedDiff=g_extra.get(Difficulty);
+                        if(k==Sort)sortSongs();
                     }
-                }
-
-                // ------------------------------------------------------------
-                // SUB-MENU 0: ALL-IN-ONE THEMES & COLOR STUDIO
-                // ------------------------------------------------------------
-                if (g_settingsSubMenu == 0) {
-                    if (settingsCursor == 0) { // 1. Theme Preset
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            int delta = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? (NUM_THEME_PRESETS - 1) : 1;
-                            applyThemePreset((g_themePresetIdx + delta) % NUM_THEME_PRESETS);
-                            buildStageCaches(nullptr, fretboardTheme);
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 1) { // 2. App Target Color Slot
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            int delta = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? (NUM_COLOR_SLOTS - 1) : 1;
-                            g_activeColorSlot = (g_activeColorSlot + delta) % NUM_COLOR_SLOTS;
-                        }
-                    } else if (settingsCursor == 2) { // 3. Hue Spectrum (0..359)
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
-                            int step = ((pressed & ORBIS_PAD_BUTTON_RIGHT) || stickX > 0) ? 6 : -6;
-                            g_themeSlotH[g_activeColorSlot] = (g_themeSlotH[g_activeColorSlot] + step + 360) % 360;
-                            recomputeThemeColorsFromHsv();
-                            buildStageCaches(nullptr, fretboardTheme);
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 3) { // 4. Saturation (0..100)
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
-                            int step = ((pressed & ORBIS_PAD_BUTTON_RIGHT) || stickX > 0) ? 5 : -5;
-                            g_themeSlotS[g_activeColorSlot] = std::clamp(g_themeSlotS[g_activeColorSlot] + step, 0, 100);
-                            recomputeThemeColorsFromHsv();
-                            buildStageCaches(nullptr, fretboardTheme);
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 4) { // 5. Brightness (4..100)
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
-                            int step = ((pressed & ORBIS_PAD_BUTTON_RIGHT) || stickX > 0) ? 5 : -5;
-                            g_themeSlotV[g_activeColorSlot] = std::clamp(g_themeSlotV[g_activeColorSlot] + step, 4, 100);
-                            recomputeThemeColorsFromHsv();
-                            buildStageCaches(nullptr, fretboardTheme);
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 5) { // 6. Reset Slot to Preset Default
-                        if (pressed & (ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) {
-                            applyThemePreset(g_themePresetIdx);
-                            buildStageCaches(nullptr, fretboardTheme);
-                            saveUserSettings();
-                            scanBannerTimer = 140;
-                            snprintf(scanBannerText, sizeof(scanBannerText), "RESTORED DEFAULT PALETTE FOR: %s", g_themePresetNames[g_themePresetIdx]);
-                        }
-                    }
-                }
-                // ------------------------------------------------------------
-                // SUB-MENU 1: 1080P BACKGROUND VIDEOS
-                // ------------------------------------------------------------
-                else if (g_settingsSubMenu == 1) {
-                    if (settingsCursor == 0) { // 1. Video Source Pool
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            int delta = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? 2 : 1;
-                            g_bgPoolMode = (g_bgPoolMode + delta) % 3;
-                            g_selectedBgDropdownIdx = 0;
-                            g_selectedBgUserPath.clear();
-                            ensureMenuBackdropVideoOpen(true);
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 1) { // 2. Background MP4 Selector
-                        if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                            g_bgDropdownCursor = std::clamp(g_selectedBgDropdownIdx, 0, std::max(0, totalBgDropdownItems - 1));
-                            g_bgDropdownOpen = true;
-                        } else if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
-                            int delta = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? (totalBgDropdownItems - 1) : 1;
-                            g_selectedBgDropdownIdx = (g_selectedBgDropdownIdx + delta) % totalBgDropdownItems;
-                            std::vector<BgDropdownItem> ddItems;
-                            buildBgDropdownList(ddItems);
-                            if (g_selectedBgDropdownIdx > 0 && g_selectedBgDropdownIdx < (int)ddItems.size()) {
-                                g_selectedBgUserPath = ddItems[g_selectedBgDropdownIdx].userFilePath;
-                            } else {
-                                g_selectedBgUserPath.clear();
-                            }
-                            g_menuBgVideoEnabled = true;
-                            ensureMenuBackdropVideoOpen(true);
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 2) { // 3. Song-Specific MP4 Top Priority
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            g_songSpecificMp4Priority = !g_songSpecificMp4Priority;
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 3) { // 4. Menu Background Video Playback
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            g_menuBgVideoEnabled = !g_menuBgVideoEnabled;
-                            ensureMenuBackdropVideoOpen(true);
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 4) { // 5. Fullscreen Video Viewer & File Deletion Tool
-                        if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                            allAvailableVideos.clear();
-                            collectBuiltInSpaceMp4Files(allAvailableVideos);
-                            collectUserInstalledMp4Files(allAvailableVideos);
-                            if (!allAvailableVideos.empty()) {
-                                g_videoViewerOpen = true;
-                                g_videoViewerIdx = 0;
-                                g_videoViewerConfirmDelete = false;
-                                g_mp4Player.open(allAvailableVideos[0]);
-                                g_menuVideoModeActive = g_mp4Player.isDecodable;
-                            }
-                        }
-                    } else if (settingsCursor == 5) { // 6. Rescan Background MP4s
-                        if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                            discoverUserBgMp4s();
-                            ensureMenuBackdropVideoOpen(true);
-                            scanBannerTimer = 160;
-                            snprintf(scanBannerText, sizeof(scanBannerText), "RESCANNED BACKGROUND VIDEOS: %d USER MP4S FOUND!", (int)g_userBgMp4Paths.size());
-                        }
-                    }
-                }
-                // ------------------------------------------------------------
-                // SUB-MENU 2: HIGHWAYS & SKINS
-                // ------------------------------------------------------------
-                else if (g_settingsSubMenu == 2) {
-                    if (settingsCursor == 0) { // 1. Highway Skin
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            int delta = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? (NUM_HIGHWAYS - 1) : 1;
-                            fretboardTheme = (fretboardTheme + delta) % NUM_HIGHWAYS;
-                            buildStageCaches(nullptr, fretboardTheme);
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 1) { // 2. Auto-Randomize Highway
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            g_randomHighwayEachSong = !g_randomHighwayEachSong;
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 2) { // 3. Highway Surface Transparency
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            // Toggle between Solid and Translucent
-                            fretboardTheme = (fretboardTheme == 5) ? 0 : 5;
-                            buildStageCaches(nullptr, fretboardTheme);
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 3) { // 4. Note Speed / Hyperspeed
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
-                            g_scrollPercent = (pressed & ORBIS_PAD_BUTTON_CROSS) ? 100 :
-                                std::clamp(g_scrollPercent + dir * 5, 75, 150);
-                            saveUserSettings();
-                        }
-                    }
-                }
-                // ------------------------------------------------------------
-                // SUB-MENU 3: AUDIO & CALIBRATION
-                // ------------------------------------------------------------
-                else if (g_settingsSubMenu == 3) {
-                    if (settingsCursor == 0) { // 1. Audio Latency Calibration Offset
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
-                            int delta = ((pressed & ORBIS_PAD_BUTTON_RIGHT) || stickX > 0) ? 5 : -5;
-                            int cur = std::clamp(g_calibMs.load() + delta, -250, 250);
-                            g_calibMs.store(cur);
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 1) { // 2. Stadium Crowd Cheer Audio
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            g_cheerTriggerSeq.fetch_add(1);
-                            scanBannerTimer = 150;
-                            snprintf(scanBannerText, sizeof(scanBannerText), "STADIUM OVATION CHEER: ACTIVE (DRAGON-STUDIO)");
-                        }
-                    } else if (settingsCursor == 2) {
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
-                            g_missMode = (g_missMode + miss::ModeCount + dir) % miss::ModeCount;
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 3) {
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
-                            int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
-                            g_missVolume = std::clamp(g_missVolume + 5 * dir, 0, 100);
-                            saveUserSettings();
-                        }
-                        if (pressed & ORBIS_PAD_BUTTON_CROSS) g_previewRequest.store(g_missVolume);
-                    } else if (settingsCursor == 4) { // 5. Rescan Songs & Audio Stems
-                        if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                            catalog = discoverSongs();
-                            ensureMenuBackdropVideoOpen(true);
-                            scanBannerTimer = 180;
-                            snprintf(scanBannerText, sizeof(scanBannerText), "RESCANNED /DATA/GH: %d SONGS & %d USER MP4S!",
-                                     (int)catalog.size(), (int)g_userBgMp4Paths.size());
-                        }
-                    } else if (settingsCursor == 5) {
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
-                            g_timingProfile = (g_timingProfile + 3 + dir) % 3;
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 6) {
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            int dir = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? -1 : 1;
-                            g_missCooldown = (pressed & ORBIS_PAD_BUTTON_CROSS) ? miss::defaultCooldown :
-                                std::clamp(g_missCooldown + 50 * dir, miss::minCooldown, miss::maxCooldown);
-                            saveUserSettings();
-                        }
-                    }
-                }
-                // ------------------------------------------------------------
-                // SUB-MENU 4: GAMEPLAY & CONTROLS
-                // ------------------------------------------------------------
-                else if (g_settingsSubMenu == 4) {
-                    if (settingsCursor == 0) { // 1. Tap Mode
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            g_tapMode.store(!g_tapMode.load());
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 1) { // 2. Bot Autoplay
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            g_botAutoplay.store(!g_botAutoplay.load());
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 2) { // 3. Default Difficulty
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            int delta = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? 3 : 1;
-                            selectedDiff = (selectedDiff + delta) % 4;
-                        }
-                    } else if (settingsCursor == 3) { // 4. Song Browser Layout Style (D-Pad, Stick & Cross all toggle & update text immediately!)
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            g_songBrowserStyle = (g_songBrowserStyle == 0) ? 1 : 0;
-                            saveUserSettings();
-                            scanBannerTimer = 150;
-                            snprintf(scanBannerText, sizeof(scanBannerText),
-                                     "SONG BROWSER VIEW: %s",
-                                     (g_songBrowserStyle == 1) ? "APP-TILE GRID (NETFLIX / STREMIO)" : "CLASSIC WHEEL LIST");
-                        }
-                    } else if (settingsCursor == 4) { // 5. Controller Preset
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0) {
-                            int delta = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? 3 : 1;
-                            controllerPreset = (controllerPreset + delta) % 4;
-                            if (controllerPreset < 4) {
-                                applyControllerPreset(controllerPreset);
-                            }
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor >= 5 && settingsCursor <= 9) { // 6..10. Frets 1..5
-                        int laneIdx = settingsCursor - 5;
-                        if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                            g_remapListeningLane = laneIdx;
-                        } else if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
-                            const int cycleMasks[10] = {
-                                ORBIS_PAD_BUTTON_CROSS, ORBIS_PAD_BUTTON_CIRCLE,
-                                ORBIS_PAD_BUTTON_TRIANGLE, ORBIS_PAD_BUTTON_SQUARE,
-                                ORBIS_PAD_BUTTON_L1, ORBIS_PAD_BUTTON_R1,
-                                ORBIS_PAD_BUTTON_L2, ORBIS_PAD_BUTTON_R2,
-                                ORBIS_PAD_BUTTON_LEFT, ORBIS_PAD_BUTTON_RIGHT
-                            };
-                            int curM = g_laneMasks[laneIdx].load();
-                            int curPos = 0;
-                            for (int c = 0; c < 10; c++) {
-                                if (cycleMasks[c] == curM) { curPos = c; break; }
-                            }
-                            int nextPos = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? ((curPos + 9) % 10) : ((curPos + 1) % 10);
-                            g_laneMasks[laneIdx].store(cycleMasks[nextPos]);
-                            controllerPreset = 4;
-                            saveUserSettings();
-                        }
-                    } else if (settingsCursor == 10) { // 11. Star Power Button
-                        if ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0) {
-                            int curM = g_laneMasks[5].load();
-                            g_laneMasks[5].store(curM == ORBIS_PAD_BUTTON_R2 ? ORBIS_PAD_BUTTON_L2 :
-                                                      curM == ORBIS_PAD_BUTTON_L2 ? int(riff::power) : ORBIS_PAD_BUTTON_R2);
-                            controllerPreset = 4;
-                            saveUserSettings();
-                        }
-                    }
-                }
-
-                if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
-                    saveUserSettings();
-                    g_appState.store(STATE_MAIN_MENU);
-                    flip();
-                    continue;
                 }
             }
-
-            // Interactive Fullscreen MP4 Video Viewer Mode (when g_videoViewerOpen is true)
-            // Hides all Settings rows, tabs, and side cards so ONLY the full-brightness video and viewer controls are shown!
-            if (g_videoViewerOpen && !allAvailableVideos.empty()) {
-                double menuTimeSec = (double)g_audioTicks.load() / (double)RATE;
-                if (!g_mp4Player.isDecodable ||
-                    !g_mp4Player.updateAndBlitMenuBackdrop(menuTimeSec, fb, g_themeBgPrimary, g_themeBgSecondary, 0)) {
-                    gradRectV(fb, 0, 0, W, H, g_themeBgPrimary, g_themeBgSecondary);
-                }
-
-                const std::string& curVidPath = allAvailableVideos[g_videoViewerIdx];
-                size_t slash = curVidPath.find_last_of("/\\");
-                std::string fname = (slash != std::string::npos) ? curVidPath.substr(slash + 1) : curVidPath;
-
-                // Minimal Top Floating Glass Pill (Video Name & Index)
-                rectAlpha(fb, 360, 24, 1200, 74, C(6, 12, 24), 195);
-                borderRect(fb, 360, 24, 1200, 74, 2, C(10, 18, 36), g_themeTrimPrimary);
-                char topVBuf[200];
-                snprintf(topVBuf, sizeof(topVBuf), "BACKGROUND VIDEO [%d / %d]:  %s",
-                         g_videoViewerIdx + 1, (int)allAvailableVideos.size(), fname.c_str());
-                drawTextHDCentered(fb, W / 2, 46, topVBuf, C(255, 255, 255), false, 1150);
-
-                if (g_videoViewerConfirmDelete) {
-                    rectAlpha(fb, 400, 360, 1120, 260, C(36, 10, 18), 235);
-                    borderRect(fb, 400, 360, 1120, 260, 3, C(248, 113, 113), C(255, 255, 255));
-                    drawTextHDCentered(fb, W / 2, 388, "PERMANENTLY DELETE THIS VIDEO FILE FROM PS4 STORAGE?", C(248, 113, 113), true, 1080);
-                    drawTextHDCentered(fb, W / 2, 436, fname.c_str(), C(253, 224, 71), false, 1080);
-                    drawTextHDCentered(fb, W / 2, 474, "This will delete the file from /data/ or USB storage.", C(226, 232, 240), false, 1080);
-
-                    drawSlantedButton(fb, 490, 530, 420, 54, 0.14f, C(220, 38, 38), C(255, 255, 255), 3);
-                    drawTextHDCentered(fb, 700, 544, "[X] CONFIRM DELETE MP4", C(255, 255, 255), false, 390);
-
-                    drawSlantedButton(fb, 1010, 530, 420, 54, 0.14f, C(15, 25, 44), g_themeTrimPrimary, 2);
-                    drawTextHDCentered(fb, 1220, 544, "[O] KEEP VIDEO FILE", C(226, 232, 240), false, 390);
+            if(!g_videoViewerOpen){
+                ensureMenuBackdropVideoOpen(false);
+                backdrop();
+                if(guide)ui.guide();
+                else ui.settings(prefs,binding::display(prefs.group),g_remapListeningLane>=0);
+            }
+            if (g_videoViewerOpen) {
+                const std::string& path = videoPaths[g_videoViewerIdx];
+                double seconds = (double)(g_audioTicks.load() - previewStart) / RATE;
+                const bool playingVideo = g_mp4Player.filePath == path &&
+                    g_mp4Player.updateAndBlitMenuBackdrop(seconds, fb, g_themeBgPrimary, g_themeBgSecondary, 0);
+                if (!playingVideo) ui.paper();
+                ui.head(videoName(path), "Video " + std::to_string(g_videoViewerIdx + 1) +
+                    " / " + std::to_string(videoPaths.size()) + (playingVideo ? "" : "    Preview unavailable"));
+                if (videoDeleteCursor >= 0) {
+                    ui.dialog("Delete video?", path, {"Cancel", "Delete permanently"}, videoDeleteCursor,
+                              true, "Deletes this file from storage. This cannot be undone.");
                 } else {
-                    // Minimal Bottom Floating Control Bar
-                    rectAlpha(fb, 240, H - 86, 1440, 60, C(6, 12, 24), 195);
-                    borderRect(fb, 240, H - 86, 1440, 60, 2, C(10, 18, 36), g_themeTrimSecondary);
-                    drawTextHDCentered(fb, W / 2, H - 69,
-                                       "[LEFT / RIGHT / L1 / R1] CHANGE VIDEO   •   [X] SET ACTIVE   •   [SQUARE] DELETE MP4   •   [O] EXIT",
-                                       C(255, 255, 255), false, 1400);
+                    ui.foot({{6,"Move"},{0,"Select"},{1,"Back"},{3,"Delete"}}, path);
                 }
-
-                if (scanBannerTimer > 0) {
-                    scanBannerTimer--;
-                    borderRect(fb, 460, H - 154, 1000, 52, 2, C(6, 42, 28), C(52, 211, 153));
-                    drawTextHDCentered(fb, 960, H - 142, scanBannerText, C(167, 243, 208), false, 960);
-                }
-
-                flip();
-                continue;
+            } else if (g_bgDropdownOpen) {
+                const std::string detail = g_bgDropdownCursor > 0 ? videoPaths[g_bgDropdownCursor - 1] :
+                    videoPaths.empty() ? "No MP4 files in this pool" : "Choose a random video from this pool";
+                ui.dialog("Background video", g_bgPoolModeNames[g_bgPoolMode], videoChoices,
+                          g_bgDropdownCursor, false, detail);
+                ui.foot({{6,"Move"},{0,"Select"},{1,"Back"},{3,"Random"}}, "");
             }
-
-            renderMenuBackdrop(fb);
-
-            // Top Header Bar
-            rect(fb, 0, 0, W, 68, lerpCol(g_themeBgSecondary, C(9, 14, 26), 110));
-            hline(fb, 0, W, 68, 2, g_themeTrimPrimary);
-            drawTextHD(fb, 80, 16, "SETTINGS & STUDIO DASHBOARD", C(255, 255, 255), true);
-            drawTextHDRight(fb, W - 70, 20, BUILD_FULL_STR, g_themeTrimPrimary, false);
-
-            // 6 Sub-Menu Navigation Tabs across x = 80..1840 (width 282px each, NO truncations!)
-            const char* const subMenuTitles[6] = {
-                "[L1] THEMES",
-                "VIDEOS",
-                "HIGHWAYS",
-                "AUDIO / TIMING",
-                "CONTROLS",
-                "GUIDE [R1]"
-            };
-            for (int m = 0; m < 6; m++) {
-                int tabX = 80 + m * 294;
-                int tabY = 78;
-                int tabW = 282;
-                int tabH = 40;
-                bool isTabActive = (m == g_settingsSubMenu);
-                borderRect(fb, tabX, tabY, tabW, tabH, isTabActive ? 2 : 1,
-                           isTabActive ? lerpCol(g_themeBgPrimary, C(24, 46, 82), 160) : lerpCol(g_themeBgSecondary, C(10, 16, 28), 120),
-                           isTabActive ? g_themeTrimPrimary : C(40, 56, 78));
-                if (isTabActive) {
-                    hline(fb, tabX + 4, tabX + tabW - 4, tabY + tabH - 3, 3, g_themeTrimSecondary);
-                }
-                drawTextHDCentered(fb, tabX + tabW / 2, tabY + 9, subMenuTitles[m],
-                                   isTabActive ? C(255, 255, 255) : C(148, 163, 184), false, tabW - 16);
-            }
-
-            const uint32_t laneAccentCols[5] = {
-                C(74, 245, 96), C(255, 82, 92), C(255, 242, 75), C(96, 175, 255), C(255, 168, 56)
-            };
-
-            // ----------------------------------------------------------------
-            // SUB-MENU 5: DETAILED USER GUIDE & STUDIO HANDBOOK (x = 80..1840)
-            // Aligned with active theme (g_themeBgPrimary, g_themeBgSecondary, g_themeTrimPrimary, g_themeTrimSecondary)
-            // ----------------------------------------------------------------
-            if (g_settingsSubMenu == 5) {
-                uint32_t guideGlassBase = lerpCol(g_themeBgSecondary, C(10, 18, 34), 115);
-                uint32_t guideCardFill  = lerpCol(g_themeBgPrimary, C(14, 24, 46), 130);
-
-                // Card 1: Song Library, Online Stores & Folder Structure (y = 128..372)
-                drawLiquidGlassModal(fb, 80, 128, 1760, 244, g_themeTrimPrimary, g_themeTrimSecondary, guideGlassBase);
-                drawLiquidGlassBox(fb, 102, 144, 10, 34, 5, g_themeTrimPrimary, C(255, 255, 255), 245, 1);
-                drawTextHD(fb, 124, 145, "1. SONG LIBRARY, ONLINE STORES & PS4 STORAGE PATHS", g_themeTrimPrimary, true, 1680);
-                drawTextHD(fb, 112, 184, "• Online Stores: Download charts directly in-app via Enchor.us & Rhythmverse Stores (saved to /data/GH/).", g_themeFontPrimary, false, 1700);
-                drawTextHD(fb, 112, 215, "• Manual USB / FTP Paths: /data/GH/<Artist - Song>/  or  /mnt/usb0/GH/<Artist - Song>/ (FAT32 / exFAT).", g_themeFontSecondary, false, 1700);
-                drawTextHD(fb, 112, 246, "• Supported Files: notes.chart / notes.mid, song.ini, and .opus / .ogg / .mp3 / .flac / .wav audio stems.", g_themeFontSecondary, false, 1700);
-                drawTextHD(fb, 112, 277, "• .SNG Packages: Place .sng files into /data/GH/ — they unpack automatically on launch or when pressing [TRIANGLE].", C(52, 211, 153), false, 1700);
-                drawTextHD(fb, 112, 308, "• Setlist Sorting: Press [R2] in Song Browser to cycle A-Z, Recently Downloaded, Last Played, and Most Played.", C(253, 224, 71), false, 1700);
-
-                // Card 2: 1080p60 Background Video Wallpapers & Custom Song Videos (y = 384..648)
-                drawLiquidGlassModal(fb, 80, 384, 1760, 262, g_themeTrimSecondary, g_themeTrimPrimary, guideGlassBase);
-                drawLiquidGlassBox(fb, 102, 400, 10, 34, 5, g_themeTrimSecondary, C(255, 255, 255), 245, 1);
-                drawTextHD(fb, 124, 401, "2. 1080P60 LIVE WALLPAPER STORE & CUSTOM SONG VIDEOS", g_themeTrimSecondary, true, 1680);
-                drawTextHD(fb, 112, 440, "• MyLiveWallpapers Store: Browse categories with Left Stick/D-Pad, press [X] to download 1080p60 MP4s.", g_themeFontPrimary, false, 1700);
-                drawTextHD(fb, 112, 471, "• Custom Song Videos: Drop any 1080p H.264 .mp4 inside a song's folder to play automatically during that song.", g_themeFontSecondary, false, 1700);
-                drawTextHD(fb, 112, 502, "• PC FFmpeg Command for Custom 1080p60 PS4 Hardware-Ready MP4s:", C(253, 224, 71), false, 1700);
-                drawLiquidGlassBox(fb, 112, 534, 1696, 46, 12, guideCardFill, g_themeTrimSecondary, 225, 1);
-                drawTextHD(fb, 130, 545, "ffmpeg -i input.mp4 -c:v libx264 -profile:v main -level 4.1 -pix_fmt yuv420p -movflags +faststart -an bg.mp4", C(167, 243, 208), false, 1660);
-                drawTextHD(fb, 112, 592, "• Video Viewer & Cleanup: In Tab 2 (Videos), press [SQUARE] to preview all MP4s fullscreen or delete files.", C(52, 211, 153), false, 1700);
-
-                // Card 3: Controls, Gameplay Mechanics & Theme Customization (y = 660..904)
-                drawLiquidGlassModal(fb, 80, 660, 1760, 242, g_themeTrimPrimary, g_themeTrimSecondary, guideGlassBase);
-                drawLiquidGlassBox(fb, 102, 676, 10, 34, 5, g_themeTrimPrimary, C(255, 255, 255), 245, 1);
-                drawTextHD(fb, 124, 677, "3. GAMEPLAY CONTROLS, WHAMMY, STAR POWER & VIEW MODES", g_themeTrimPrimary, true, 1680);
-                drawTextHD(fb, 112, 716, "• Song Browser: [X] Play   [OPTIONS] Song Menu / Switch Grid vs Wheel   [SQUARE] Multi-Select   [R2] Sort Mode", g_themeFontPrimary, false, 1700);
-                drawTextHD(fb, 112, 747, "Riffmaster: [P1 / Tilt / R2] Star Power   [Options] Pause   [Strum] Up or Down   [Green / Red] Select or Back", g_themeFontSecondary, false, 1700);
-                drawTextHD(fb, 112, 778, "• Browser Layout Toggle: Switch between App-Tile Grid and Classic Wheel in Tab 5 (Controls) or via [OPTIONS].", g_themeFontSecondary, false, 1700);
-                drawTextHD(fb, 112, 809, "• Custom Remapping: In Tab 5 (Controls), select any Fret Lane and press [X] or [LEFT/RIGHT] to bind buttons.", C(253, 224, 71), false, 1700);
-                drawTextHD(fb, 112, 840, "• Theme Studio: In Tab 1 (Themes), customize all 8 UI color slots or choose from 12 macOS Liquid Glass presets!", C(52, 211, 153), false, 1700);
-            } else {
-                curSubMenuRows = subMenuCounts[g_settingsSubMenu];
-                if (curSubMenuRows > 0) {
-                    settingsCursor = std::clamp(settingsCursor, 0, curSubMenuRows - 1);
-                } else {
-                    settingsCursor = 0;
-                }
-                int rowPitch = (curSubMenuRows > 8) ? 68 : 74;
-                int rowH     = (curSubMenuRows > 8) ? 58 : 64;
-
-                // Render Rows for Active Sub-Menu (strictly non-overlapping label/value columns!)
-                for (int r = 0; r < curSubMenuRows; r++) {
-                    int by = 128 + r * rowPitch;
-                    bool isSel = (r == settingsCursor);
-                    bool isListeningRow = (g_settingsSubMenu == 4 && r >= 5 && r <= 9 && g_remapListeningLane == (r - 5));
-
-                    uint32_t fillCol = isListeningRow
-                        ? C(58, 24, 48)
-                        : (isSel ? lerpCol(g_themeBgPrimary, C(18, 34, 62), 120)
-                                 : lerpCol(g_themeBgSecondary, C(12, 20, 36), 140));
-                    uint32_t brdCol = isListeningRow
-                        ? C(244, 114, 182)
-                        : (isSel ? g_themeTrimPrimary : C(34, 50, 74));
-                    borderRect(fb, 80, by, 1280, rowH, isSel ? 3 : 1, fillCol, brdCol);
-
-                    int labelX = 106;
-                    int textY  = by + (rowH - 28) / 2;
-                    if (g_settingsSubMenu == 4 && r >= 5 && r <= 9) {
-                        int ln = r - 5;
-                        fillEllipseAA(fb, 116.0f, (float)(by + rowH / 2), 10.0f, 10.0f, laneAccentCols[ln]);
-                        labelX = 138;
-                    }
-
-                    // TAB 0: THEMES & COLOR STUDIO
-                    if (g_settingsSubMenu == 0 && r < 6) {
-                        const char* themeLabels[6] = {
-                            "1. All-In-One UI Theme Preset",
-                            "2. Target App Color Slot (8 UI Slots)",
-                            "3. 2D Spectrum - Hue (0 to 359 deg)",
-                            "4. 2D Spectrum - Saturation (0% to 100%)",
-                            "5. 2D Spectrum - Brightness (4% to 100%)",
-                            "6. Reset Active Slot to Palette Default"
-                        };
-                        drawTextHD(fb, labelX, textY, themeLabels[r], isSel ? C(255, 255, 255) : C(195, 208, 226), false, 640);
-
-                        if (r == 0) {
-                            char pBuf[96];
-                            snprintf(pBuf, sizeof(pBuf), "< %s >", g_themePresetNames[g_themePresetIdx]);
-                            drawTextHDRight(fb, 1334, textY, pBuf, g_themeTrimPrimary, false, 560);
-                        } else if (r == 1) {
-                            char sBuf[96];
-                            snprintf(sBuf, sizeof(sBuf), "< [%d/8] %s >", g_activeColorSlot + 1, g_themeSlotNames[g_activeColorSlot]);
-                            drawTextHDRight(fb, 1334, textY, sBuf, g_themeTrimSecondary, false, 560);
-                        } else if (r == 2) {
-                            char hBuf[96];
-                            snprintf(hBuf, sizeof(hBuf), "< HUE: %d deg >  [LEFT/RIGHT / STICK]", g_themeSlotH[g_activeColorSlot]);
-                            drawTextHDRight(fb, 1334, textY, hBuf, hsvToRgbCol(g_themeSlotH[g_activeColorSlot], 90, 95), false, 560);
-                        } else if (r == 3) {
-                            char sBuf[96];
-                            snprintf(sBuf, sizeof(sBuf), "< SATURATION: %d%% >  [LEFT/RIGHT / STICK]", g_themeSlotS[g_activeColorSlot]);
-                            drawTextHDRight(fb, 1334, textY, sBuf, C(224, 242, 254), false, 560);
-                        } else if (r == 4) {
-                            char vBuf[96];
-                            snprintf(vBuf, sizeof(vBuf), "< BRIGHTNESS: %d%% >  [LEFT/RIGHT / STICK]", g_themeSlotV[g_activeColorSlot]);
-                            drawTextHDRight(fb, 1334, textY, vBuf, C(253, 224, 71), false, 560);
-                        } else if (r == 5) {
-                            drawTextHDRight(fb, 1334, textY, "[PRESS X TO RESTORE DEFAULT]", C(52, 211, 153), false, 560);
-                        }
-                    }
-                    // TAB 1: BACKGROUND VIDEOS
-                    else if (g_settingsSubMenu == 1 && r < 6) {
-                        const char* vidLabels[6] = {
-                            "1. Background Video Source Pool",
-                            "2. Background MP4 Selector & Viewer",
-                            "3. Song-Specific MP4 Top Priority",
-                            "4. Menu Background Video Playback",
-                            "5. Launch Fullscreen MP4 Video Viewer & Deleter",
-                            "6. Rescan Background MP4s from Storage"
-                        };
-                        drawTextHD(fb, labelX, textY, vidLabels[r], isSel ? C(255, 255, 255) : C(195, 208, 226), false, 640);
-
-                        if (r == 0) {
-                            char poolBuf[96];
-                            snprintf(poolBuf, sizeof(poolBuf), "< %s >", g_bgPoolModeNames[g_bgPoolMode]);
-                            drawTextHDRight(fb, 1334, textY, poolBuf, C(56, 189, 248), false, 560);
-                        } else if (r == 1) {
-                            std::string rawLbl = getBackgroundDropdownLabel(g_selectedBgDropdownIdx);
-                            size_t slashPos = rawLbl.find_last_of("/\\");
-                            std::string cleanLbl = (slashPos != std::string::npos) ? rawLbl.substr(slashPos + 1) : rawLbl;
-                            char ddBuf[128];
-                            snprintf(ddBuf, sizeof(ddBuf), "< %s >  [X / SQ]", cleanLbl.c_str());
-                            drawTextHDRight(fb, 1334, textY, ddBuf, C(253, 224, 71), false, 540);
-                        } else if (r == 2) {
-                            drawTextHDRight(fb, 1334, textY,
-                                            g_songSpecificMp4Priority ? "< ON (SONG MP4 OVERRIDES DEFAULT) >" : "< OFF (ALWAYS USE SELECTED BG) >",
-                                            g_songSpecificMp4Priority ? C(52, 211, 153) : C(250, 204, 21), false, 560);
-                        } else if (r == 3) {
-                            drawTextHDRight(fb, 1334, textY, g_menuBgVideoEnabled ? "< ON (1080P LIVE VIDEO) >" : "< OFF (STATIC GRADIENT) >",
-                                            g_menuBgVideoEnabled ? C(52, 211, 153) : C(148, 163, 184), false, 560);
-                        } else if (r == 4) {
-                            drawTextHDRight(fb, 1334, textY, "[PRESS X TO OPEN VIEWER]", g_themeTrimPrimary, false, 560);
-                        } else if (r == 5) {
-                            drawTextHDRight(fb, 1334, textY, "[PRESS X TO RESCAN MP4S]", C(52, 211, 153), false, 560);
-                        }
-                    }
-                    // TAB 2: HIGHWAYS & SKINS
-                    else if (g_settingsSubMenu == 2 && r < 4) {
-                        const char* hwyLabels[4] = {
-                            "1. Fretboard Highway Skin (21 Custom Skins)",
-                            "2. Auto-Randomize Highway Every Song",
-                            "3. Highway Surface Transparency",
-                            "4. Highway Note Speed / Hyperspeed"
-                        };
-                        drawTextHD(fb, labelX, textY, hwyLabels[r], isSel ? C(255, 255, 255) : C(195, 208, 226), false, 640);
-
-                        if (r == 0) {
-                            char themeVal[96];
-                            snprintf(themeVal, sizeof(themeVal), "< [%d/%d] %s >", fretboardTheme + 1, NUM_HIGHWAYS, g_highwaySkins[fretboardTheme].name);
-                            drawTextHDRight(fb, 1334, textY, themeVal, g_themeTrimSecondary, false, 560);
-                        } else if (r == 1) {
-                            drawTextHDRight(fb, 1334, textY, g_randomHighwayEachSong ? "< ON (RANDOM PER SONG) >" : "< OFF (KEEP SELECTED) >",
-                                            g_randomHighwayEachSong ? C(52, 211, 153) : C(148, 163, 184), false, 560);
-                        } else if (r == 2) {
-                            drawTextHDRight(fb, 1334, textY, (fretboardTheme == 5) ? "< TRANSLUCENT GLASS (80%) >" : "< SOLID ASPHALT (100%) >",
-                                            g_themeTrimPrimary, false, 560);
-                        } else if (r == 3) {
-                            char value[48];
-                            snprintf(value, sizeof(value), "< %d%% >   [X] RESET", g_scrollPercent);
-                            drawTextHDRight(fb, 1334, textY, value, g_themeTrimSecondary, false, 560);
-                        }
-                    }
-                    // TAB 3: AUDIO & CALIBRATION
-                    else if (g_settingsSubMenu == 3 && r < 7) {
-                        const char* audioLabels[7] = {
-                            "1. Audio Latency Calibration Offset",
-                            "2. Stadium Crowd Cheering Audio (Finale)",
-                            "3. Miss Feedback",
-                            g_recordedMiss ? "4. Miss Guitar Volume (WAV)" : "4. Miss Guitar Volume (Synth)",
-                            "5. Rescan Songs & User Videos in /data/GH",
-                            "6. Hit Timing",
-                            "7. Miss Sound Cooldown"
-                        };
-                        drawTextHD(fb, labelX, textY, audioLabels[r], isSel ? C(255, 255, 255) : C(195, 208, 226), false, 640);
-
-                        if (r == 0) {
-                            char calBuf[96];
-                            snprintf(calBuf, sizeof(calBuf), "< %+d ms >", g_calibMs.load());
-                            drawTextHDRight(fb, 1334, textY, calBuf, g_themeTrimSecondary, false, 560);
-                        } else if (r == 1) {
-                            drawTextHDRight(fb, 1334, textY, "< ON (HIGH FIDELITY APPLAUSE) >", C(52, 211, 153), false, 560);
-                        } else if (r == 2) {
-                            const char* modes[miss::ModeCount] = {
-                                "< AUTO (FX + STEM FADE) >", "< GUITAR FX ONLY >", "< STEM FADE ONLY >", "< OFF >"
-                            };
-                            drawTextHDRight(fb, 1334, textY, modes[g_missMode], g_themeTrimSecondary, false, 560);
-                        } else if (r == 3) {
-                            char volume[48];
-                            snprintf(volume, sizeof(volume), "< %d%% >   [X] PREVIEW", g_missVolume);
-                            drawTextHDRight(fb, 1334, textY, volume, g_themeTrimSecondary, false, 560);
-                        } else if (r == 4) {
-                            drawTextHDRight(fb, 1334, textY, "[PRESS X TO RESCAN STORAGE]", g_themeTrimPrimary, false, 560);
-                        } else if (r == 5) {
-                            const char* names[] = { "< TIGHT >", "< STANDARD >", "< RELAXED >" };
-                            drawTextHDRight(fb, 1334, textY, names[g_timingProfile], g_themeTrimSecondary, false, 560);
-                        } else if (r == 6) {
-                            char value[48];
-                            snprintf(value, sizeof(value), "< %d ms >   [X] RESET", g_missCooldown);
-                            drawTextHDRight(fb, 1334, textY, value, g_themeTrimSecondary, false, 560);
-                        }
-                    }
-                    // TAB 4: GAMEPLAY & CONTROLS
-                    else if (g_settingsSubMenu == 4 && r < 11) {
-                        const char* ctrlLabels[11] = {
-                            "1. Tap / All-Taps Mode (No Strum Needed)",
-                            "2. Bot Autoplay Performance",
-                            "3. Default Difficulty Selection",
-                            "4. Song Browser Layout Style (Toggle)",
-                            "5. Controller Preset Layout",
-                            "6. Green Fret (1st Lane) Button",
-                            "7. Red Fret (2nd Lane) Button",
-                            "8. Yellow Fret (3rd Lane) Button",
-                            "9. Blue Fret (4th Lane) Button",
-                            "10. Orange Fret (5th Lane) Button",
-                            "11. Star Power Activation Button"
-                        };
-                        drawTextHD(fb, labelX, textY, ctrlLabels[r], isSel ? C(255, 255, 255) : C(195, 208, 226), false, 640);
-
-                        if (r == 0) {
-                            drawTextHDRight(fb, 1334, textY, g_tapMode.load() ? "< ALL-TAPS ON >" : "< STANDARD STRUM & HOPO >",
-                                            g_tapMode.load() ? C(52, 211, 153) : C(148, 163, 184), false, 560);
-                        } else if (r == 1) {
-                            drawTextHDRight(fb, 1334, textY, g_botAutoplay.load() ? "< BOT AUTOPLAY ON >" : "< OFF (MANUAL PLAY) >",
-                                            g_botAutoplay.load() ? C(250, 204, 21) : C(148, 163, 184), false, 560);
-                        } else if (r == 2) {
-                            char dfBuf[64];
-                            snprintf(dfBuf, sizeof(dfBuf), "< %s >", diffNames[selectedDiff]);
-                            drawTextHDRight(fb, 1334, textY, dfBuf, diffCols[selectedDiff], false, 560);
-                        } else if (r == 3) {
-                            drawTextHDRight(fb, 1334, textY,
-                                            (g_songBrowserStyle == 1) ? "< APP-TILE GRID (NETFLIX / STREMIO) >"
-                                                                      : "< CLASSIC WHEEL LIST >",
-                                            (g_songBrowserStyle == 1) ? C(56, 189, 248) : C(253, 224, 71), false, 560);
-                        } else if (r == 4) {
-                            char mapVal[96];
-                            snprintf(mapVal, sizeof(mapVal), "< %s >", controllerPresetNames[controllerPreset]);
-                            drawTextHDRight(fb, 1334, textY, mapVal, g_themeTrimPrimary, false, 560);
-                        } else if (r >= 5 && r <= 9) {
-                            int ln = r - 5;
-                            if (isListeningRow) {
-                                drawTextHDRight(fb, 1334, textY, ">>> PRESS BUTTON (OPTIONS=CANCEL) <<<", g_themeTrimSecondary, false, 560);
-                            } else {
-                                char btnBuf[96];
-                                snprintf(btnBuf, sizeof(btnBuf), "< %s >   [X: REMAP]", getButtonMaskName(g_laneMasks[ln].load()));
-                                drawTextHDRight(fb, 1334, textY, btnBuf, laneAccentCols[ln], false, 560);
-                            }
-                        } else if (r == 10) {
-                            drawTextHDRight(fb, 1334, textY, getButtonMaskName(g_laneMasks[5].load()), g_themeTrimSecondary, false, 560);
-                        }
-                    }
-                }
-
-                // ------------------------------------------------------------
-                // RIGHT SIDEBAR: THEME STUDIO VS HIGHWAY TESTER (y = 128..898, Zero Overlap with Top Tabs!)
-                // ------------------------------------------------------------
-                if (g_settingsSubMenu == 0) {
-                    // Right Card 1: Interactive 2D HSV Color Square & Sliders Studio (y = 128..444)
-                    drawHsvColorSquareCard(fb, 1400, 128, 440, 316);
-
-                    // Right Card 2: Live UI Element Theme Preview Bento Box (y = 456..898)
-                    borderRect(fb, 1400, 456, 440, 442, 2, lerpCol(g_themeBgSecondary, C(12, 20, 36), 140), g_themeTrimPrimary);
-                    drawTextHDCentered(fb, 1620, 468, "LIVE THEME PREVIEW", g_themeTrimPrimary, false, 400);
-
-                    // Sample Action Button 1 (Selected state)
-                    drawSlantedButton(fb, 1424, 502, 392, 46, 0.14f, C(250, 250, 252), g_themeTrimPrimary, 3);
-                    drawTextHDCentered(fb, 1620, 513, "ACTIVE SELECTION BUTTON", C(12, 18, 30), false, 368);
-
-                    // Sample Action Button 2 (Secondary state)
-                    drawSlantedButton(fb, 1424, 558, 392, 46, 0.14f, g_themeBgSecondary, C(64, 92, 138), 2);
-                    drawTextHDCentered(fb, 1620, 569, "SECONDARY GLASS CAPSULE", g_themeFontSecondary, false, 368);
-
-                    // Sample Badge Pills (Strictly bounded inside 188px width)
-                    drawLiquidGlassBox(fb, 1424, 616, 188, 36, 8, g_themeBgPrimary, g_themeTrimPrimary, 210, 1);
-                    drawTextHDCentered(fb, 1518, 622, "TRIM 1 (PRIMARY)", g_themeTrimPrimary, false, 174);
-                    drawLiquidGlassBox(fb, 1628, 616, 188, 36, 8, g_themeBgSecondary, g_themeTrimSecondary, 210, 1);
-                    drawTextHDCentered(fb, 1722, 622, "TRIM 2 (ACCENT)", g_themeTrimSecondary, false, 174);
-
-                    // Sample Typography (Using regular HD font so neither line truncates!)
-                    drawTextHD(fb, 1424, 666, "Song Title (Primary Font)", g_themeFontPrimary, false, 392);
-                    drawTextHD(fb, 1424, 698, "Artist & Details (Subtitle Font)", g_themeFontSecondary, false, 392);
-
-                    // Highway & Receptor Color Bar
-                    drawLiquidGlassBox(fb, 1424, 738, 392, 42, 10, g_themeHighwayTint, g_themeTrimPrimary, 220, 1);
-                    drawTextHDCentered(fb, 1620, 747, "HIGHWAY & RECEPTOR GLOW", g_themeReceptorGlow, false, 372);
-
-                    char prLabel[96];
-                    snprintf(prLabel, sizeof(prLabel), "Preset: %s", g_themePresetNames[g_themePresetIdx]);
-                    drawTextHDCentered(fb, 1620, 846, prLabel, g_themeTrimSecondary, false, 408);
-                } else {
-                    // Right Card 1: Interactive 2D HSV Color Square (y = 128..444)
-                    drawHsvColorSquareCard(fb, 1400, 128, 440, 316);
-
-                    // Right Card 2: Live Highway & 5-Fret Raised-Gem Receptor Tester Card (y = 456..898)
-                    borderRect(fb, 1400, 456, 440, 442, 2, lerpCol(g_themeBgSecondary, C(12, 20, 34), 120), g_themeTrimPrimary);
-                    drawTextHDCentered(fb, 1620, 468, "HIGHWAY & FRET TESTER", g_themeTrimPrimary, false, 400);
-                    drawHighwayPreviewCard(fb, 1515, 500, 210, 224, fretboardTheme);
-                    drawTextHDCentered(fb, 1620, 734, g_highwaySkins[fretboardTheme].name, g_themeTrimSecondary, false, 400);
-
-                    int liveHeld = g_held.load();
-                    for (int l = 0; l < 5; l++) {
-                        float rcx = 1464.0f + l * 78.0f;
-                        float rcy = 796.0f;
-                        bool isFretHeld = ((liveHeld >> l) & 1) != 0;
-                        drawCloneHeroReceptor(fb, rcx, rcy, 32.0f, 14.5f, col[l], bright[l], isFretHeld, true);
-                        drawTextHDCentered(fb, (int)rcx, 822, getShortButtonMaskName(g_laneMasks[l].load()),
-                                           isFretHeld ? C(255, 255, 255) : C(148, 163, 184), false, 74);
-                    }
-                    drawTextHDCentered(fb, 1620, 858, "Song MP4 Priority: Active", C(52, 211, 153), false, 400);
-                }
-            }
-
-            // Interactive Background MP4 Dropdown Modal Overlay (when g_bgDropdownOpen is true)
-            if (g_bgDropdownOpen) {
-                rectAlpha(fb, 0, 0, W, H, C(3, 8, 18), 205);
-                const int ddw = 1040, ddh = 760;
-                const int ddx = (W - ddw) / 2, ddy = (H - ddh) / 2;
-                borderRect(fb, ddx, ddy, ddw, ddh, 3, lerpCol(g_themeBgSecondary, C(10, 18, 32), 110), g_themeTrimPrimary);
-                hline(fb, ddx + 6, ddx + ddw - 6, ddy + 6, 2, g_themeTrimSecondary);
-
-                drawTextHDCentered(fb, W / 2, ddy + 20, "SELECT 1080P BACKGROUND VIDEO", C(255, 255, 255), true);
-                char subHdr[160];
-                snprintf(subHdr, sizeof(subHdr), "POOL: %s   •   20 BUILT-IN SPACE MP4S (45-60S) + %d USER MP4S",
-                         g_bgPoolModeNames[g_bgPoolMode], (int)g_userBgMp4Paths.size());
-                drawTextHDCentered(fb, W / 2, ddy + 72, subHdr, g_themeTrimPrimary, false, ddw - 60);
-
-                const int visRows = 10;
-                int startIdx = g_bgDropdownCursor - 4;
-                if (startIdx + visRows > totalBgDropdownItems) startIdx = totalBgDropdownItems - visRows;
-                if (startIdx < 0) startIdx = 0;
-
-                for (int vis = 0; vis < visRows && (startIdx + vis) < totalBgDropdownItems; vis++) {
-                    int idx = startIdx + vis;
-                    int ry = ddy + 116 + vis * 56;
-                    bool isCur = (idx == g_bgDropdownCursor);
-                    bool isAct = (idx == g_selectedBgDropdownIdx);
-
-                    uint32_t rFill = isCur ? lerpCol(g_themeBgPrimary, C(20, 48, 92), 135) : C(13, 22, 38);
-                    uint32_t rBrd  = isCur ? C(253, 224, 71) : (isAct ? C(52, 211, 153) : C(32, 50, 76));
-                    borderRect(fb, ddx + 36, ry, ddw - 72, 48, isCur ? 2 : 1, rFill, rBrd);
-
-                    std::string itemLabel = getBackgroundDropdownLabel(idx);
-                    drawTextHD(fb, ddx + 58, ry + 10, itemLabel.c_str(),
-                               isCur ? C(255, 255, 255) : (idx == 0 ? C(253, 224, 71) : C(210, 224, 242)), false, ddw - 260);
-
-                    const char* rightTag = isAct ? "ACTIVE" : (idx == 0 ? "AUTO" : (idx <= NUM_SPACE_BACKGROUNDS ? "SPACE 1080P" : "USER MP4"));
-                    uint32_t tagCol = isAct ? C(52, 211, 153) : (idx <= NUM_SPACE_BACKGROUNDS ? g_themeTrimPrimary : g_themeTrimSecondary);
-                    drawTextHDRight(fb, ddx + ddw - 56, ry + 10, rightTag, tagCol, false);
-                }
-
-                drawTextHDCentered(fb, W / 2, ddy + ddh - 48,
-                                   "[UP/DOWN] SCROLL   [X] SELECT & PREVIEW   [SQUARE] RANDOMIZE   [O] CLOSE DROPDOWN",
-                                   g_themeTrimSecondary, false, ddw - 60);
-            }
-
-            // Bottom Floating Translucent Liquid Glass Footer Dock
-            drawLiquidGlassBox(fb, 24, H - 62, W - 48, 52, 16,
-                               lerpCol(g_themeBgSecondary, C(8, 16, 28), 110), g_themeTrimPrimary, 155, 2);
-            drawTextHDCentered(fb, W / 2, H - 46,
-                               "[L1/R1] TAB   [UP/DOWN] ROW   [LEFT/RIGHT] ADJUST   [X] OPEN DROPDOWN / SELECT   [SQUARE] VIDEO VIEWER & DELETE   [O] BACK",
-                               g_themeTrimSecondary, false, 1840);
-
             if (scanBannerTimer > 0) {
-                scanBannerTimer--;
-                borderRect(fb, 460, 946, 1000, 52, 2, C(6, 42, 28), C(52, 211, 153));
-                drawTextHDCentered(fb, 960, 958, scanBannerText, C(167, 243, 208), false, 960);
+                --scanBannerTimer;
+                if (videoDeleteCursor < 0) ui.toast(scanBannerText);
             }
 
             flip();
@@ -6189,7 +5496,7 @@ int main() {
             // Refresh song catalog automatically if a background download finished
             if (g_bridgeNeedsCatalogRefresh.exchange(false)) {
                 refreshBridgeInstalledFlags();
-                catalog = discoverSongs();
+                refreshSongs();
             }
 
             // Take a thread-safe snapshot of g_bridgeSongs and g_bridgeStatusBanner
@@ -6308,14 +5615,16 @@ int main() {
                     if (g_bridgeActiveTab != BRIDGE_CAT_FEATURED || !g_bridgeSearchInput.empty() || !g_bridgeLiveSearchResults.empty()) {
                         resetBridgeStoreToFeaturedHome();
                     } else {
-                        if (g_catalogDirty.exchange(false)) catalog = discoverSongs();
+                        if (g_catalogDirty.load()) refreshSongs();
                         g_appState.store(STATE_MAIN_MENU);
                         flip();
                         continue;
                     }
                 }
                 if (pressed & ORBIS_PAD_BUTTON_TOUCH_PAD) {
-                    if (catalog.empty() || g_catalogDirty.exchange(false)) catalog = discoverSongs();
+                    if (catalog.empty() || g_catalogDirty.load()) refreshSongs();
+                    downloads=false;
+                    mainMenuCursor=0;
                     g_appState.store(STATE_TRACKLIST);
                     flip();
                     continue;
@@ -6390,7 +5699,7 @@ int main() {
                     int unpacked = scanAndUnpackStandaloneSngFiles("/data/GH") +
                                    scanAndUnpackStandaloneSngFiles("/mnt/usb0/GH");
                     refreshBridgeInstalledFlags();
-                    catalog = discoverSongs();
+                    refreshSongs();
                     pthread_mutex_lock(&g_bridgeMutex);
                     snprintf(g_bridgeStatusBanner, sizeof(g_bridgeStatusBanner),
                              "UNPACKED %d .SNG ARCHIVES -> /DATA/GH (%d TOTAL SONGS IN LIBRARY)!",
@@ -6735,7 +6044,7 @@ int main() {
 
             if (g_rvNeedsCatalogRefresh.exchange(false)) {
                 refreshRhythmverseInstalledFlags();
-                catalog = discoverSongs();
+                refreshSongs();
             }
 
             std::vector<RhythmverseSongItem> rvSongsSnap;
@@ -6798,14 +6107,16 @@ int main() {
                     if (g_rvActiveTab != RV_CAT_FEATURED || !g_rvSearchInput.empty() || !g_rvLiveSearchResults.empty()) {
                         resetRhythmverseStoreToFeaturedHome();
                     } else {
-                        if (g_catalogDirty.exchange(false)) catalog = discoverSongs();
+                        if (g_catalogDirty.load()) refreshSongs();
                         g_appState.store(STATE_MAIN_MENU);
                         flip();
                         continue;
                     }
                 }
                 if (pressed & ORBIS_PAD_BUTTON_TOUCH_PAD) {
-                    if (catalog.empty() || g_catalogDirty.exchange(false)) catalog = discoverSongs();
+                    if (catalog.empty() || g_catalogDirty.load()) refreshSongs();
+                    downloads=false;
+                    mainMenuCursor=0;
                     g_appState.store(STATE_TRACKLIST);
                     flip();
                     continue;
@@ -7797,1153 +7108,202 @@ int main() {
             continue;
         }
 
-        // ====================================================================
-        // SCREEN 1: CLONE HERO TRACKLIST + SONG OPTIONS / DELETE MENU (v1.36)
-        // ====================================================================
         if (state == STATE_TRACKLIST) {
             ensureMenuBackdropVideoOpen(false);
-            static bool g_alphaSidebarFocused   = false;
-            static int  g_alphaSidebarCursor    = 0;
-            static bool showSongOptionsModal    = false;
-            static int  songOptionsCursor       = 0;
-            static bool confirmDeleteSongPrompt = false;
-            static bool confirmDeleteBulkPrompt = false;
-            static std::set<int> g_checkedSongIndices;
-            static int  s_lastTracklistState    = -1;
-
-            if (s_lastTracklistState != state) {
-                showDiffModal = false;
-                showSongOptionsModal = false;
-                confirmDeleteSongPrompt = false;
-                confirmDeleteBulkPrompt = false;
-                g_alphaSidebarFocused = false;
-                s_lastTracklistState = state;
+            static bool jump = false, options = false;
+            static int choice = 0, confirm = 0;
+            static std::string deleteKey;
+            int total = (int)catalog.size();
+            selectedSong = std::clamp(selectedSong, 0, std::max(0, total - 1));
+            if (!total) jump = options = showDiffModal = false;
+            if (!options || (choice == 6 && markedSongs.empty()) ||
+                (!deleteKey.empty() && deleteKey != catalog[selectedSong].statKey())) {
+                deleteKey.clear();
+                confirm = 0;
             }
-
-            // Compute bucket counts & first song index for each of the 28 buckets (#, A..Z, ?)
-            int bucketCounts[NUM_ALPHA_BUCKETS] = {0};
-            int bucketFirstSong[NUM_ALPHA_BUCKETS];
-            for (int b = 0; b < NUM_ALPHA_BUCKETS; b++) bucketFirstSong[b] = -1;
-            for (size_t i = 0; i < catalog.size(); i++) {
-                int b = getSongAlphaBucket(catalog[i]);
-                if (b >= 0 && b < NUM_ALPHA_BUCKETS) {
-                    bucketCounts[b]++;
-                    if (bucketFirstSong[b] < 0) bucketFirstSong[b] = (int)i;
+            const bool ok = pressed & ORBIS_PAD_BUTTON_CROSS;
+            const bool back = pressed & ORBIS_PAD_BUTTON_CIRCLE;
+            const bool more = pressed & ORBIS_PAD_BUTTON_OPTIONS;
+            int dy = g_stickYDelta.exchange(0), dx = g_stickXDelta.exchange(0);
+            if (pressed & ORBIS_PAD_BUTTON_UP) dy = -1;
+            if (pressed & ORBIS_PAD_BUTTON_DOWN) dy = 1;
+            if (pressed & ORBIS_PAD_BUTTON_LEFT) dx = -1;
+            if (pressed & ORBIS_PAD_BUTTON_RIGHT) dx = 1;
+            auto removable = [](const SongEntry& se) {
+                if (se.isChapterEntry || !se.prefix.empty()) return false;
+                // Only dedicated subdirectories discovered by scanFolderForSongs.
+                for (const char* root : {"/data/GH/", "/data/songs/", "/data/hero/song/",
+                        "/mnt/usb0/GH/", "/mnt/usb0/songs/", "/mnt/usb0/hero/song/",
+                        "/mnt/usb1/GH/", "/mnt/usb1/songs/"}) {
+                    if (se.dir.rfind(root, 0) == 0 && se.dir.size() > strlen(root) + 1 &&
+                        se.dir.find("/.") == std::string::npos && se.dir.find("//") == std::string::npos)
+                        return true;
                 }
-            }
-
-            auto jumpToAlphaBucket = [&](int targetBucket) {
-                targetBucket = ((targetBucket % NUM_ALPHA_BUCKETS) + NUM_ALPHA_BUCKETS) % NUM_ALPHA_BUCKETS;
-                g_alphaSidebarCursor = targetBucket;
-                if (catalog.empty()) return;
-                if (bucketFirstSong[targetBucket] >= 0) {
-                    selectedSong = bucketFirstSong[targetBucket];
-                    selectedChapterIdx = 0;
-                } else {
-                    for (int step = 1; step < NUM_ALPHA_BUCKETS; step++) {
-                        int cand = (targetBucket + step) % NUM_ALPHA_BUCKETS;
-                        if (bucketFirstSong[cand] >= 0) {
-                            selectedSong = bucketFirstSong[cand];
-                            selectedChapterIdx = 0;
-                            break;
-                        }
-                    }
-                }
+                return false;
             };
-
-            int stickY = g_stickYDelta.exchange(0);
-            int stickX = g_stickXDelta.exchange(0);
-
-            // ----------------------------------------------------------------
-            // MODAL A: SONG OPTIONS SUB-MENU (OPENED VIA [OPTIONS] ON SONG)
-            // Allows actually deleting single songs or bulk checked songs from /data/GH!
-            // ----------------------------------------------------------------
-            if (showSongOptionsModal && !catalog.empty()) {
-                if (confirmDeleteBulkPrompt) {
-                    if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
-                        confirmDeleteBulkPrompt = false;
-                    } else if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                        int delCount = 0;
-                        std::vector<SongEntry> toDel;
-                        for (int idx : g_checkedSongIndices) {
-                            if (idx >= 0 && idx < (int)catalog.size()) toDel.push_back(catalog[idx]);
-                        }
-                        for (const auto& se : toDel) {
-                            if (deleteSongFolderFromDisk(se)) delCount++;
-                        }
-                        g_checkedSongIndices.clear();
-                        confirmDeleteBulkPrompt = false;
-                        showSongOptionsModal = false;
-                        catalog = discoverSongs();
-                        refreshBridgeInstalledFlags();
-                        selectedSong = 0;
-                        scanBannerTimer = 220;
-                        snprintf(scanBannerText, sizeof(scanBannerText),
-                                 "BULK DELETED %d SONGS FROM /DATA/GH! (%d SONGS REMAINING)",
-                                 delCount, (int)catalog.size());
-                    }
-                } else if (confirmDeleteSongPrompt) {
-                    if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
-                        confirmDeleteSongPrompt = false;
-                    } else if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                        SongEntry toDelete = catalog[selectedSong];
-                        std::string deletedTitle = toDelete.artist + " - " + toDelete.title;
-                        bool ok = deleteSongFolderFromDisk(toDelete);
-                        g_checkedSongIndices.erase(selectedSong);
-                        confirmDeleteSongPrompt = false;
-                        showSongOptionsModal = false;
-                        catalog = discoverSongs();
-                        refreshBridgeInstalledFlags();
-                        if (selectedSong >= (int)catalog.size()) {
-                            selectedSong = std::max(0, (int)catalog.size() - 1);
-                        }
-                        scanBannerTimer = 210;
-                        if (ok) {
-                            snprintf(scanBannerText, sizeof(scanBannerText),
-                                     "DELETED SONG FILES FROM STORAGE: %s", deletedTitle.c_str());
-                        } else {
-                            snprintf(scanBannerText, sizeof(scanBannerText),
-                                     "CANNOT DELETE BUILT-IN / READ-ONLY TRACK: %s", deletedTitle.c_str());
-                        }
-                    }
-                } else {
-                    int numOpts = 5;
-                    if ((pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0) {
-                        songOptionsCursor = (songOptionsCursor - 1 + numOpts) % numOpts;
-                    }
-                    if ((pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0) {
-                        songOptionsCursor = (songOptionsCursor + 1) % numOpts;
-                    }
-                    // Allow Left/Right D-Pad or Thumbstick to toggle Song Browser Style in-place and immediately update the label!
-                    if (g_checkedSongIndices.empty() && songOptionsCursor == 1 &&
-                        ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0)) {
-                        g_songBrowserStyle = (g_songBrowserStyle == 0) ? 1 : 0;
-                        saveUserSettings();
-                        scanBannerTimer = 150;
-                        snprintf(scanBannerText, sizeof(scanBannerText), "BROWSER STYLE: %s",
-                                 (g_songBrowserStyle == 1) ? "APP-TILE GRID (NETFLIX / STREMIO)" : "CLASSIC WHEEL LIST");
-                    }
-                    if (pressed & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_OPTIONS)) {
-                        showSongOptionsModal = false;
-                    } else if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                        if (g_checkedSongIndices.empty()) {
-                            if (songOptionsCursor == 0) {
-                                // Play Song (Open Difficulty Selector)
-                                showSongOptionsModal = false;
-                                showDiffModal = true;
-                            } else if (songOptionsCursor == 1) {
-                                // Switch Song Browser Style (App Icon Tiles vs Classic Wheel)
-                                g_songBrowserStyle = (g_songBrowserStyle == 0) ? 1 : 0;
-                                saveUserSettings();
-                                scanBannerTimer = 150;
-                                snprintf(scanBannerText, sizeof(scanBannerText), "BROWSER STYLE: %s",
-                                         (g_songBrowserStyle == 1) ? "APP-TILE GRID (NETFLIX / STREMIO)" : "CLASSIC WHEEL LIST");
-                            } else if (songOptionsCursor == 2) {
-                                // Randomize Highway Theme
-                                fretboardTheme = pickRandomHighwayIndex(fretboardTheme);
-                                saveUserSettings();
-                                showSongOptionsModal = false;
-                                scanBannerTimer = 150;
-                                snprintf(scanBannerText, sizeof(scanBannerText), "HIGHWAY: [%d/%d] %s",
-                                         fretboardTheme + 1, NUM_HIGHWAYS, g_highwaySkins[fretboardTheme].name);
-                            } else if (songOptionsCursor == 3) {
-                                // Delete Song Folder & Files from PS4 Storage
-                                confirmDeleteSongPrompt = true;
-                            } else if (songOptionsCursor == 4) {
-                                showSongOptionsModal = false;
-                            }
-                        } else {
-                            if (songOptionsCursor == 0) {
-                                showSongOptionsModal = false;
-                                showDiffModal = true;
-                            } else if (songOptionsCursor == 1) {
-                                confirmDeleteBulkPrompt = true;
-                            } else if (songOptionsCursor == 2) {
-                                g_checkedSongIndices.clear();
-                                showSongOptionsModal = false;
-                            } else if (songOptionsCursor == 3) {
-                                confirmDeleteSongPrompt = true;
-                            } else if (songOptionsCursor == 4) {
-                                showSongOptionsModal = false;
-                            }
-                        }
-                    }
-                }
+            auto changeSort = [&](int dir) {
+                g_songSortMode = menu::wrap(g_songSortMode + dir, 4);
+                if (!catalog.empty()) sortSongs();
+                saveUserSettings();
+            };
+            if (!options && (pressed & ORBIS_PAD_BUTTON_L2)) {
+                g_tapMode.store(!g_tapMode.load());
+                saveUserSettings();
+                if (!showDiffModal) banner(g_tapMode.load() ? "All Taps on" : "All Taps off");
             }
-            // ----------------------------------------------------------------
-            // MODAL B: DIFFICULTY SELECTOR POP-UP
-            // ----------------------------------------------------------------
-            else if (showDiffModal && !catalog.empty()) {
-                if ((pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0) {
-                    selectedDiff = (selectedDiff + 3) % 4;
-                }
-                if ((pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0) {
-                    selectedDiff = (selectedDiff + 1) % 4;
-                }
-                if (pressed & ORBIS_PAD_BUTTON_L2) {
-                    g_tapMode.store(!g_tapMode.load());
-                }
-                if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
-                    showDiffModal = false;
-                } else if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                    recordSongPlayed(catalog[selectedSong]);
-                    SongEntry launchedSong = catalog[selectedSong];
-                    std::string launchedKey = launchedSong.statKey();
-                    double customStart = 0.0;
-                    if (selectedChapterIdx > 0 && selectedChapterIdx <= (int)launchedSong.chapters.size()) {
-                        customStart = launchedSong.chapters[selectedChapterIdx - 1].time;
+            if (options && !deleteKey.empty()) {
+                if (back || more || (ok && !confirm)) {
+                    deleteKey.clear();
+                    confirm = 0;
+                } else if (ok) {
+                    const int wanted = choice == 6 ? (int)markedSongs.size() : 1;
+                    int removed = 0;
+                    for (const auto& se : catalog) {
+                        if (!removable(se)) continue;
+                        if (choice == 6 ? !markedSongs.count(se.iniPath()) : se.statKey() != deleteKey) continue;
+                        if (deleteSongFolderFromDisk(se)) ++removed;
                     }
-                    if (g_songSortMode != SORT_AZ) {
-                        sortSongCatalog(catalog, g_songSortMode);
-                        for (size_t k = 0; k < catalog.size(); k++) {
-                            if (catalog[k].statKey() == launchedKey) {
-                                selectedSong = (int)k;
-                                break;
-                            }
-                        }
-                    }
+                    deleteKey.clear();
+                    options = false;
+                    refreshSongs();
+                    banner("Deleted " + std::to_string(removed) + " of " + std::to_string(wanted) + " song folders");
+                } else if (dy || dx) confirm = 1 - confirm;
+            } else if (options) {
+                choice = menu::wrap(choice + dy, markedSongs.empty() ? 5 : 7);
+                if (back || more) options = false;
+                else if (choice == 1 && (ok || dx)) {
+                    g_songBrowserStyle = !g_songBrowserStyle;
+                    saveUserSettings();
+                } else if (choice == 2 && (ok || dx)) changeSort(dx ? dx : 1);
+                else if (ok) {
+                    options = false;
+                    if (choice == 0) showDiffModal = true;
+                    else if (choice == 3) {
+                        fretboardTheme = pickRandomHighwayIndex(fretboardTheme);
+                        saveUserSettings();
+                        banner(std::string("Highway  ") + g_highwaySkins[fretboardTheme].name);
+                    } else if (choice == 5) markedSongs.clear();
+                    else if (choice == 6 || removable(catalog[selectedSong])) {
+                        options = true;
+                        deleteKey = catalog[selectedSong].statKey();
+                        confirm = 0;
+                    } else banner("Built-in songs, shared folders and chapters are protected");
+                }
+            } else if (showDiffModal) {
+                auto& se = catalog[selectedSong];
+                selectedDiff = menu::wrap(selectedDiff + dy, 4);
+                int step = (pressed & ORBIS_PAD_BUTTON_TRIANGLE) ? -1 :
+                           (pressed & ORBIS_PAD_BUTTON_SQUARE) ? 1 : dx;
+                selectedChapterIdx = se.isChapterEntry ? 0 :
+                    menu::wrap(selectedChapterIdx + step, 1 + (int)se.chapters.size());
+                if (back) showDiffModal = false;
+                else if (ok) {
+                    const double start = selectedChapterIdx ? se.chapters[selectedChapterIdx - 1].time : 0.0;
+                    recordSongPlayed(se);
+                    if (g_songSortMode != SORT_AZ) sortSongs();
                     showDiffModal = false;
-                    startSongSession(launchedSong, selectedDiff, customStart, chart, g);
-                    pauseSectionCursor = 0;
-                    cachedSectionIdx = 0;
+                    selectedChapterIdx = pauseSectionCursor = cachedSectionIdx = 0;
+                    startSongSession(catalog[selectedSong], selectedDiff, start, chart, g);
                     flip();
                     continue;
                 }
-            } else {
-                if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
-                    if (g_alphaSidebarFocused) {
-                        g_alphaSidebarFocused = false;
-                    } else {
-                        showDiffModal = false;
-                        showSongOptionsModal = false;
-                        g_appState.store(STATE_MAIN_MENU);
-                        flip();
-                        continue;
-                    }
+            } else if (back) {
+                if (jump) jump = false;
+                else {
+                    g_appState.store(STATE_MAIN_MENU);
+                    flip();
+                    continue;
                 }
-                if (pressed & ORBIS_PAD_BUTTON_TRIANGLE) {
-                    catalog = discoverSongs();
-                    refreshBridgeInstalledFlags();
-                    ensureMenuBackdropVideoOpen(true);
-                    selectedSong = 0;
-                    scanBannerTimer = 180;
-                    snprintf(scanBannerText, sizeof(scanBannerText), "RE-SCANNED /DATA/GH: %d SONGS READY!", (int)catalog.size());
-                }
-                // SQUARE Button: Toggle Selection Checkbox for Multi-Delete
-                if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
-                    if (g_checkedSongIndices.count(selectedSong)) {
-                        g_checkedSongIndices.erase(selectedSong);
-                    } else {
-                        g_checkedSongIndices.insert(selectedSong);
-                    }
-                }
-
-                if (pressed & (ORBIS_PAD_BUTTON_R2 | ORBIS_PAD_BUTTON_TOUCH_PAD)) {
-                    g_songSortMode = (g_songSortMode + 1) % 4;
-                    sortSongCatalog(catalog, g_songSortMode);
-                    selectedSong = 0;
-                    selectedChapterIdx = 0;
-                    saveUserSettings();
-                    scanBannerTimer = 150;
-                    snprintf(scanBannerText, sizeof(scanBannerText), "SORTED SONGS BY: %s",
-                             g_songSortNames[g_songSortMode]);
-                }
-
-                // OPTIONS Key on Song Title: Open Song Options / Delete Song Sub-Menu
-                if ((pressed & ORBIS_PAD_BUTTON_OPTIONS) && !catalog.empty()) {
-                    showSongOptionsModal = true;
-                    confirmDeleteSongPrompt = false;
-                    songOptionsCursor = 0;
-                }
-
-                if (!catalog.empty()) {
-                    if (g_alphaSidebarFocused) {
-                        if ((pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0)   jumpToAlphaBucket(g_alphaSidebarCursor - 1);
-                        if ((pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0) jumpToAlphaBucket(g_alphaSidebarCursor + 1);
-                        if (pressed & ORBIS_PAD_BUTTON_L1)   jumpToAlphaBucket(g_alphaSidebarCursor - 5);
-                        if (pressed & ORBIS_PAD_BUTTON_R1)   jumpToAlphaBucket(g_alphaSidebarCursor + 5);
-                        if ((pressed & (ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX > 0) {
-                            g_alphaSidebarFocused = false;
-                            scanBannerTimer = 110;
-                            snprintf(scanBannerText, sizeof(scanBannerText), "JUMPED TO: %s (%d SONGS)",
-                                     g_alphaBucketFullNames[g_alphaSidebarCursor], bucketCounts[g_alphaSidebarCursor]);
-                        }
-                    } else if (g_songBrowserStyle == 1) {
-                        // 2D Grid Navigation for Netflix / Stremio / Hulu 4x3 App-Tile Browser
-                        const int GRID_COLS = 4;
-                        int totalSongs = (int)catalog.size();
-                        if ((pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0) {
-                            if (selectedSong >= GRID_COLS) {
-                                selectedSong -= GRID_COLS;
-                            } else {
-                                // Wrap to bottom row in same column
-                                int colIdx = selectedSong % GRID_COLS;
-                                int lastRowStart = ((totalSongs - 1) / GRID_COLS) * GRID_COLS;
-                                selectedSong = std::min(totalSongs - 1, lastRowStart + colIdx);
-                            }
-                            selectedChapterIdx = 0;
-                            g_alphaSidebarCursor = getSongAlphaBucket(catalog[selectedSong]);
-                        }
-                        if ((pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0) {
-                            if (selectedSong + GRID_COLS < totalSongs) {
-                                selectedSong += GRID_COLS;
-                            } else {
-                                int colIdx = selectedSong % GRID_COLS;
-                                selectedSong = std::min(totalSongs - 1, colIdx);
-                            }
-                            selectedChapterIdx = 0;
-                            g_alphaSidebarCursor = getSongAlphaBucket(catalog[selectedSong]);
-                        }
-                        if ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) {
-                            if ((selectedSong % GRID_COLS) > 0 && selectedSong > 0) {
-                                selectedSong--;
-                                selectedChapterIdx = 0;
-                                g_alphaSidebarCursor = getSongAlphaBucket(catalog[selectedSong]);
-                            } else {
-                                g_alphaSidebarFocused = true;
-                                g_alphaSidebarCursor = getSongAlphaBucket(catalog[selectedSong]);
-                            }
-                        }
-                        if ((pressed & ORBIS_PAD_BUTTON_RIGHT) || stickX > 0) {
-                            if (selectedSong + 1 < totalSongs) {
-                                selectedSong++;
-                                selectedChapterIdx = 0;
-                                g_alphaSidebarCursor = getSongAlphaBucket(catalog[selectedSong]);
-                            }
-                        }
-                        if (pressed & ORBIS_PAD_BUTTON_L2) {
-                            g_tapMode.store(!g_tapMode.load());
-                        }
-                        if (pressed & ORBIS_PAD_BUTTON_L1) {
-                            int curB = getSongAlphaBucket(catalog[selectedSong]);
-                            for (int step = 1; step <= NUM_ALPHA_BUCKETS; step++) {
-                                int prevB = (curB - step + NUM_ALPHA_BUCKETS) % NUM_ALPHA_BUCKETS;
-                                if (bucketFirstSong[prevB] >= 0) {
-                                    selectedSong = bucketFirstSong[prevB];
-                                    selectedChapterIdx = 0;
-                                    g_alphaSidebarCursor = prevB;
-                                    scanBannerTimer = 100;
-                                    snprintf(scanBannerText, sizeof(scanBannerText), "INDEX JUMP: [%s] %s",
-                                             g_alphaBucketShortLabels[prevB], g_alphaBucketFullNames[prevB]);
-                                    break;
-                                }
-                            }
-                        }
-                        if (pressed & ORBIS_PAD_BUTTON_R1) {
-                            int curB = getSongAlphaBucket(catalog[selectedSong]);
-                            for (int step = 1; step <= NUM_ALPHA_BUCKETS; step++) {
-                                int nextB = (curB + step) % NUM_ALPHA_BUCKETS;
-                                if (bucketFirstSong[nextB] >= 0) {
-                                    selectedSong = bucketFirstSong[nextB];
-                                    selectedChapterIdx = 0;
-                                    g_alphaSidebarCursor = nextB;
-                                    scanBannerTimer = 100;
-                                    snprintf(scanBannerText, sizeof(scanBannerText), "INDEX JUMP: [%s] %s",
-                                             g_alphaBucketShortLabels[nextB], g_alphaBucketFullNames[nextB]);
-                                    break;
-                                }
-                            }
-                        }
-                        if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                            showDiffModal = true;
-                        }
-                    } else {
-                        if ((pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0) {
-                            selectedSong = (selectedSong - 1 + (int)catalog.size()) % (int)catalog.size();
-                            selectedChapterIdx = 0;
-                            g_alphaSidebarCursor = getSongAlphaBucket(catalog[selectedSong]);
-                        }
-                        if ((pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0) {
-                            selectedSong = (selectedSong + 1) % (int)catalog.size();
-                            selectedChapterIdx = 0;
-                            g_alphaSidebarCursor = getSongAlphaBucket(catalog[selectedSong]);
-                        }
-                        if ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) {
-                            g_alphaSidebarFocused = true;
-                            g_alphaSidebarCursor = getSongAlphaBucket(catalog[selectedSong]);
-                        }
-                        if ((pressed & ORBIS_PAD_BUTTON_RIGHT) || stickX > 0) {
-                            selectedSong = std::min((int)catalog.size() - 1, selectedSong + 8);
-                            selectedChapterIdx = 0;
-                            g_alphaSidebarCursor = getSongAlphaBucket(catalog[selectedSong]);
-                        }
-                        if (pressed & ORBIS_PAD_BUTTON_L2) {
-                            g_tapMode.store(!g_tapMode.load());
-                        }
-                        if (pressed & ORBIS_PAD_BUTTON_L1) {
-                            int curB = getSongAlphaBucket(catalog[selectedSong]);
-                            for (int step = 1; step <= NUM_ALPHA_BUCKETS; step++) {
-                                int prevB = (curB - step + NUM_ALPHA_BUCKETS) % NUM_ALPHA_BUCKETS;
-                                if (bucketFirstSong[prevB] >= 0) {
-                                    selectedSong = bucketFirstSong[prevB];
-                                    selectedChapterIdx = 0;
-                                    g_alphaSidebarCursor = prevB;
-                                    scanBannerTimer = 100;
-                                    snprintf(scanBannerText, sizeof(scanBannerText), "INDEX JUMP: [%s] %s",
-                                             g_alphaBucketShortLabels[prevB], g_alphaBucketFullNames[prevB]);
-                                    break;
-                                }
-                            }
-                        }
-                        if (pressed & ORBIS_PAD_BUTTON_R1) {
-                            int curB = getSongAlphaBucket(catalog[selectedSong]);
-                            for (int step = 1; step <= NUM_ALPHA_BUCKETS; step++) {
-                                int nextB = (curB + step) % NUM_ALPHA_BUCKETS;
-                                if (bucketFirstSong[nextB] >= 0) {
-                                    selectedSong = bucketFirstSong[nextB];
-                                    selectedChapterIdx = 0;
-                                    g_alphaSidebarCursor = nextB;
-                                    scanBannerTimer = 100;
-                                    snprintf(scanBannerText, sizeof(scanBannerText), "INDEX JUMP: [%s] %s",
-                                             g_alphaBucketShortLabels[nextB], g_alphaBucketFullNames[nextB]);
-                                    break;
-                                }
-                            }
-                        }
-                        if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                            showDiffModal = true;
-                        }
-                    }
-                }
+            } else if (pressed & ORBIS_PAD_BUTTON_TRIANGLE) {
+                jump = false;
+                refreshSongs();
+                banner("Rescanned library  /  " + std::to_string(catalog.size()) + " tracks");
+            } else if (pressed & (ORBIS_PAD_BUTTON_R2 | ORBIS_PAD_BUTTON_TOUCH_PAD)) {
+                changeSort(1);
+            } else if (total) {
+                const auto& se = catalog[selectedSong];
+                const int prev = selectedSong;
+                const int letter = (pressed & ORBIS_PAD_BUTTON_L1) ? -1 :
+                                   (pressed & ORBIS_PAD_BUTTON_R1) ? 1 : jump ? dy : 0;
+                if (letter) {
+                    int first[NUM_ALPHA_BUCKETS] = {};
+                    for (int i = total - 1; i >= 0; --i) first[getSongAlphaBucket(catalog[i])] = i + 1;
+                    int group = getSongAlphaBucket(se);
+                    do group = menu::wrap(group + letter, NUM_ALPHA_BUCKETS); while (!first[group]);
+                    selectedSong = first[group] - 1;
+                } else if (jump) {
+                    if (ok || dx > 0) jump = false;
+                } else if (more) {
+                    choice = 0;
+                    options = true;
+                } else if (ok) showDiffModal = true;
+                else if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
+                    if (!removable(se)) banner("Built-in songs, shared folders and chapters are protected");
+                    else if (!markedSongs.erase(se.iniPath())) markedSongs.insert(se.iniPath());
+                } else if (dy) {
+                    const auto input = g_input.snapshot();
+                    const bool strum = input.guitars || input.special || input.usingUsb;
+                    selectedSong = g_songBrowserStyle && !strum ? menu::gridStep(selectedSong, dy, total)
+                                                               : menu::wrap(selectedSong + dy, total);
+                } else if (dx < 0 && (!g_songBrowserStyle || selectedSong % 4 == 0)) jump = true;
+                else if (dx) selectedSong = std::min(total - 1, selectedSong + dx * (g_songBrowserStyle ? 1 : 8));
+                if (prev != selectedSong) selectedChapterIdx = 0;
             }
 
-            // Live 1080p MP4 Background Video or Custom Theme Gradient Backdrop
-            renderMenuBackdrop(fb);
-
-            // ================================================================
-            // 3-CARD FLOATING LIQUID GLASS HEADER CAPSULES (y = 12..64)
-            // ================================================================
-
-            // Card 1: Slanted Parallelogram Song Library Counter & Sort Order (x = 45..625)
-            drawSlantedButton(fb, 45, 13, 580, 50, 0.14f,
-                              lerpCol(g_themeBgSecondary, C(12, 24, 42), 130), g_themeTrimPrimary, 2);
-            char countStr[96];
-            snprintf(countStr, sizeof(countStr), "SONG %d / %d   •   SORT: %s",
-                     catalog.empty() ? 0 : (selectedSong + 1), (int)catalog.size(),
-                     g_songSortNames[g_songSortMode]);
-            drawTextHDCentered(fb, 335, 25, countStr, C(255, 255, 255), false, 540);
-
-            // Card 2: Slanted Parallelogram Active Highway Theme Readout (x = 645..1345)
-            drawSlantedButton(fb, 645, 13, 700, 50, 0.14f,
-                              lerpCol(g_themeBgSecondary, C(12, 24, 42), 130), g_themeTrimSecondary, 2);
-            char hwyHeader[96];
-            snprintf(hwyHeader, sizeof(hwyHeader), "HIGHWAY [%d/%d]: %s   •   %s",
-                     fretboardTheme + 1, NUM_HIGHWAYS, g_highwaySkins[fretboardTheme].name,
-                     g_tapMode.load() ? "ALL-TAPS" : "STRUM MODE");
-            drawTextHDCentered(fb, 995, 25, hwyHeader, g_themeTrimSecondary, false, 660);
-
-            // Card 3: Slanted Parallelogram Setlist Library & View Badge (x = 1365..1875)
-            drawSlantedButton(fb, 1365, 13, 510, 50, 0.14f,
-                              lerpCol(g_themeBgPrimary, C(14, 28, 52), 130), g_themeTrimPrimary, 2);
-            char rightHeader[96];
-            snprintf(rightHeader, sizeof(rightHeader), "%s   •   %s",
-                     (g_songBrowserStyle == 1) ? "APP TILE GRID" : "CLASSIC WHEEL", BUILD_FULL_STR);
-            drawTextHDCentered(fb, 1620, 25, rightHeader, g_themeTrimPrimary, false, 470);
-
-            // ================================================================
-            // INTERACTIVE A-Z + # (0-9) + @ (SYM) + ? (UNK) QUICK-JUMP SIDEBAR
-            // ================================================================
-            const int sbX = 14, sbY = 86, sbW = 46, sbH = 834;
-            borderRect(fb, sbX, sbY, sbW, sbH, g_alphaSidebarFocused ? 3 : 2,
-                       lerpCol(g_themeBgSecondary, C(8, 14, 26), 130),
-                       g_alphaSidebarFocused ? C(253, 224, 71) : g_themeTrimPrimary);
-
-            int curSongBucket = catalog.empty() ? 0 : getSongAlphaBucket(catalog[selectedSong]);
-            int activeBucket = g_alphaSidebarFocused ? g_alphaSidebarCursor : curSongBucket;
-
-            for (int b = 0; b < NUM_ALPHA_BUCKETS; b++) {
-                int extraGap = (b >= 1 ? 6 : 0) + (b >= 27 ? 6 : 0);
-                int slotY = sbY + 6 + b * 28 + extraGap;
-                bool isSelBucket = (b == activeBucket);
-                bool hasSongs = (bucketCounts[b] > 0);
-
-                if (b == 1 || b == 27) {
-                    hline(fb, sbX + 5, sbX + sbW - 5, slotY - 4, 1, g_themeTrimSecondary);
+            stage::Library b{};
+            b.total = (int)catalog.size();
+            b.index = selectedSong;
+            b.grid = g_songBrowserStyle;
+            b.jump = jump;
+            b.marked = (int)markedSongs.size();
+            b.sort = g_songSortMode;
+            const int page = b.grid ? 12 : 8;
+            b.first = selectedSong / page * page;
+            auto fill = [&](stage::Song& song, const SongEntry& se) {
+                song.name = se.title;
+                song.artist = se.artist;
+                song.length = se.lengthStr;
+                song.score = se.bestScore;
+                song.fc = se.isFullCombo;
+                song.marked = !se.isChapterEntry && markedSongs.count(se.iniPath());
+                if (const auto* art = getOrLoadTileAlbumArt(se.albumArtPath)) {
+                    song.cover = art->pixels;
+                    song.size = TILE_ART_SZ;
                 }
-
-                if (isSelBucket) {
-                    uint32_t pillFill = g_alphaSidebarFocused ? C(253, 224, 71) : C(250, 250, 252);
-                    rect(fb, sbX + 4, slotY, sbW - 8, 24, pillFill);
-                    rect(fb, sbX + 4, slotY, 4, 24, g_themeTrimPrimary);
-                    drawTextCentered(fb, sbX + sbW / 2, slotY + 4, 1, g_alphaBucketShortLabels[b], C(14, 18, 28));
-                } else {
-                    uint32_t txtCol = hasSongs ? (b == 0 || b == 27 ? g_themeTrimSecondary : C(226, 232, 240)) : C(71, 85, 105);
-                    drawTextCentered(fb, sbX + sbW / 2, slotY + 4, 1, g_alphaBucketShortLabels[b], txtCol);
-                    if (hasSongs) {
-                        rect(fb, sbX + sbW - 7, slotY + 10, 3, 4, g_themeTrimPrimary);
-                    }
+            };
+            if (b.total) {
+                b.group = getSongAlphaBucket(catalog[selectedSong]);
+                for (const auto& se : catalog) ++b.buckets[getSongAlphaBucket(se)];
+                fill(b.pick, catalog[selectedSong]);
+                for (int i = 0; i < page && b.first + i < b.total; ++i) fill(b.list[i], catalog[b.first + i]);
+            }
+            backdrop();
+            ui.library(b);
+            if (!deleteKey.empty()) {
+                std::string target = choice == 6 ? std::to_string(b.marked) + " marked songs" : b.pick.name;
+                ui.dialog("Delete from storage?", target, {"Cancel", "Delete permanently"}, confirm, true,
+                          "Entire song folders will be removed. This cannot be undone.");
+            } else if (options) {
+                std::vector<std::string> items = {"Play", b.grid ? "Layout  /  Grid" : "Layout  /  List",
+                    std::string("Sort  /  ") + stage::sorting[b.sort], "Random highway", "Delete song"};
+                if (b.marked) {
+                    items.push_back("Clear marks");
+                    items.push_back("Delete marked  /  " + std::to_string(b.marked));
                 }
-            }
-
-            if (g_songBrowserStyle == 1) {
-                // ================================================================
-                // MODE 1: NETFLIX / STREMIO / HULU APP-TILE GRID BROWSER (4x3 TILES)
-                // Compact, high-contrast app tiles showing Album Cover, Artist,
-                // Song Title, File Type, Song Length, 3D Gold Stars & Note Counts!
-                // ================================================================
-                const int gridStartX = 74;
-                const int gridFullW  = 1812;
-                if (catalog.empty()) {
-                    drawSlantedButton(fb, gridStartX + 260, 440, gridFullW - 520, 140, 0.14f,
-                                      lerpCol(g_themeBgSecondary, C(12, 24, 42), 135), g_themeTrimPrimary, 2);
-                    drawTextHDCentered(fb, gridStartX + gridFullW / 2, 466, "NO SONGS FOUND IN /DATA/GH", C(248, 113, 113), true);
-                    drawTextHDCentered(fb, gridStartX + gridFullW / 2, 518, "Download charts in Bridge Song Store or press [TRIANGLE] to rescan", C(203, 213, 225), false);
-                } else {
-                    const SongEntry& cur = catalog[selectedSong];
-                    const char* curFmt = cur.audioFormatLabel.empty() ? "OGG" : cur.audioFormatLabel.c_str();
-
-                    // 1. Top Stremio / Netflix Spotlight Hero Banner (x = 74..1886, y = 72..172)
-                    borderRect(fb, gridStartX, 72, gridFullW, 100, 2,
-                               lerpCol(g_themeBgSecondary, C(10, 18, 34), 145), g_themeTrimPrimary);
-                    rect(fb, gridStartX + 2, 74, 6, 96, diffCols[selectedDiff]);
-
-                    // Spotlight Left: Focused Song Title, Artist, Album/Year/Charter
-                    drawTextHD(fb, gridStartX + 20, 79, cur.title.c_str(), C(255, 255, 255), true, 880);
-                    char spotSub[256];
-                    snprintf(spotSub, sizeof(spotSub), "%s   •   %s (%s)   •   Charter: %s",
-                             cur.artist.c_str(), cur.album.c_str(), cur.year.c_str(), cur.charter.c_str());
-                    drawTextHD(fb, gridStartX + 20, 112, spotSub, g_themeTrimPrimary, false, 880);
-
-                    char spotStats[160];
-                    if (cur.bestScore > 0) {
-                        char scComma[32];
-                        formatCommaScoreBuf(cur.bestScore, scComma, sizeof(scComma));
-                        snprintf(spotStats, sizeof(spotStats), "HIGH SCORE: %s   •   STREAK: %d   •   ACC: %d%%   •   GENRE: %s",
-                                 scComma, cur.bestStreak, cur.bestAccuracy, cur.genre.c_str());
-                        drawTextHD(fb, gridStartX + 20, 141, spotStats, C(253, 224, 71), false, 880);
-                    } else {
-                        snprintf(spotStats, sizeof(spotStats), "UNPLAYED TRACK   •   GENRE: %s   •   PRESS [X] TO SELECT DIFFICULTY & PLAY",
-                                 cur.genre.c_str());
-                        drawTextHD(fb, gridStartX + 20, 141, spotStats, C(186, 200, 218), false, 880);
-                    }
-
-                    // Spotlight Center: Audio Format Badge, Length Badge & 5x 3D Gold Stars
-                    vline(fb, 976, 80, 164, 1, C(36, 54, 82));
-                    borderRect(fb, 992, 82, 164, 34, 2, C(8, 38, 32), C(52, 211, 153));
-                    char fmtHero[48];
-                    snprintf(fmtHero, sizeof(fmtHero), "TYPE: %s", curFmt);
-                    drawTextHDCentered(fb, 1074, 87, fmtHero, C(110, 231, 183), false, 152);
-
-                    borderRect(fb, 1166, 82, 164, 34, 2, C(14, 26, 48), g_themeTrimSecondary);
-                    char lenHero[48];
-                    snprintf(lenHero, sizeof(lenHero), "TIME: %s", cur.lengthStr.c_str());
-                    drawTextHDCentered(fb, 1248, 87, lenHero, C(255, 255, 255), false, 152);
-
-                    int earnedHeroStars = std::clamp(cur.bestStars, 0, 5);
-                    for (int s = 0; s < 5; s++) {
-                        drawSmallStarAA(fb, 1018.0f + s * 36.0f, 142.0f, 13.0f, C(202, 138, 4), g_themeTrimSecondary, (s < earnedHeroStars));
-                    }
-                    char starHeroTxt[32];
-                    snprintf(starHeroTxt, sizeof(starHeroTxt), "%d/5*%s", earnedHeroStars, cur.isFullCombo ? " FC" : "");
-                    drawTextHD(fb, 1204, 130, starHeroTxt, g_themeTrimSecondary, false, 125);
-
-                    // Spotlight Right: 4 Compact Difficulty Note Count Pills (x = 1346..1874)
-                    vline(fb, 1342, 80, 164, 1, C(36, 54, 82));
-                    const char* shortDiffNames[4] = { "EASY", "MED", "HARD", "EXPERT" };
-                    for (int d = 0; d < 4; d++) {
-                        int dx = 1356 + d * 130;
-                        bool isCurDiff = (d == selectedDiff);
-                        borderRect(fb, dx, 82, 122, 80, isCurDiff ? 3 : 1,
-                                   isCurDiff ? C(250, 250, 252) : C(12, 22, 38),
-                                   diffCols[d]);
-                        drawTextHDCentered(fb, dx + 61, 90, shortDiffNames[d],
-                                           isCurDiff ? C(14, 18, 28) : diffCols[d], false, 110);
-                        char dnBuf[32];
-                        snprintf(dnBuf, sizeof(dnBuf), "%d", cur.diffNoteCounts[d]);
-                        drawTextHDCentered(fb, dx + 61, 124, dnBuf,
-                                           isCurDiff ? C(30, 41, 59) : C(226, 232, 240), false, 110);
-                    }
-
-                    // 2. 4x3 Netflix / Stremio App-Tile Grid (12 Tiles Visible, y = 182..920)
-                    const int GRID_COLS = 4;
-                    const int GRID_ROWS = 3;
-                    const int tileW = 441;
-                    const int tileH = 238;
-                    const int gapX  = 16;
-                    const int gapY  = 12;
-
-                    int totalRows = ((int)catalog.size() + GRID_COLS - 1) / GRID_COLS;
-                    int curRow    = selectedSong / GRID_COLS;
-                    int startRow  = curRow - 1;
-                    if (startRow + GRID_ROWS > totalRows) startRow = totalRows - GRID_ROWS;
-                    if (startRow < 0) startRow = 0;
-
-                    for (int r = 0; r < GRID_ROWS; r++) {
-                        int rowIdx = startRow + r;
-                        if (rowIdx >= totalRows) break;
-                        int ty = 182 + r * (tileH + gapY);
-
-                        for (int c = 0; c < GRID_COLS; c++) {
-                            int idx = rowIdx * GRID_COLS + c;
-                            if (idx >= (int)catalog.size()) break;
-
-                            int tx = gridStartX + c * (tileW + gapX);
-                            const SongEntry& se = catalog[idx];
-                            bool isSel = (idx == selectedSong);
-                            bool isChecked = (g_checkedSongIndices.count(idx) > 0);
-
-                            // App Tile Card Surface & Focus Frame
-                            uint32_t cardBg = isSel
-                                ? lerpCol(g_themeBgPrimary, C(24, 44, 78), 165)
-                                : lerpCol(g_themeBgSecondary, C(10, 18, 32), 145);
-                            uint32_t cardBrd = isSel
-                                ? C(255, 255, 255)
-                                : (isChecked ? C(52, 211, 153) : C(38, 56, 86));
-
-                            if (isSel) {
-                                // Outer focus glow frame
-                                borderRect(fb, tx - 2, ty - 2, tileW + 4, tileH + 4, 2, C(12, 24, 44), g_themeTrimPrimary);
-                            }
-                            borderRect(fb, tx, ty, tileW, tileH, isSel ? 3 : 1, cardBg, cardBrd);
-
-                            // Top accent strip on focused tile
-                            if (isSel) {
-                                rect(fb, tx + 3, ty + 3, tileW - 6, 4, diffCols[selectedDiff]);
-                            }
-
-                            // A. 136x136 Album Cover Art on Top-Left of Tile (tx + 10, ty + 10)
-                            const int covX = tx + 10;
-                            const int covY = ty + 10;
-                            drawSongTileAlbumCover(fb, covX, covY, se, isSel);
-
-                            // Multi-delete selection checkbox badge in top-left corner of cover
-                            if (isChecked || isSel) {
-                                borderRect(fb, covX + 4, covY + 4, 24, 24, 2,
-                                           isChecked ? C(6, 78, 59) : C(10, 18, 32),
-                                           isChecked ? C(52, 211, 153) : C(148, 163, 184));
-                                if (isChecked) {
-                                    drawTextHD(fb, covX + 9, covY + 3, "X", C(110, 231, 183), true);
-                                }
-                            }
-
-                            // Track index pill at bottom-right of album cover
-                            char idxPill[24];
-                            snprintf(idxPill, sizeof(idxPill), "#%d", idx + 1);
-                            rectAlpha(fb, covX + TILE_ART_SZ - 46, covY + TILE_ART_SZ - 22, 42, 18, C(6, 10, 20), 215);
-                            drawTextCentered(fb, covX + TILE_ART_SZ - 25, covY + TILE_ART_SZ - 19, 1, idxPill, C(226, 232, 240));
-
-                            // B. Right-Side Compact Metadata Stack (tx + 156 .. tx + 431, width = 275px)
-                            const int metaX = tx + 156;
-                            const int metaW = 275;
-                            const char* fmtBadge = se.audioFormatLabel.empty() ? "OGG" : se.audioFormatLabel.c_str();
-                            const char* shortFmt = fmtBadge;
-                            if (strcmp(fmtBadge, "MULTI-OPUS") == 0) shortFmt = "M-OPUS";
-                            else if (strcmp(fmtBadge, "MULTI-OGG") == 0) shortFmt = "M-OGG";
-                            else if (strcmp(fmtBadge, "MULTI-MP3") == 0) shortFmt = "M-MP3";
-                            else if (strcmp(fmtBadge, "MULTI-FLAC") == 0) shortFmt = "M-FLAC";
-                            else if (strcmp(fmtBadge, "MULTI-WAV") == 0) shortFmt = "M-WAV";
-
-                            // Row 1 (ty + 10): File Type Badge Pill + Song Length Badge Pill
-                            borderRect(fb, metaX, ty + 10, 128, 30, 1, C(8, 38, 32), C(52, 211, 153));
-                            drawTextHDCentered(fb, metaX + 64, ty + 13, shortFmt, C(110, 231, 183), false, 118);
-
-                            borderRect(fb, metaX + 136, ty + 10, 137, 30, 1, C(14, 26, 48), g_themeTrimPrimary);
-                            drawTextHDCentered(fb, metaX + 204, ty + 13, se.lengthStr.c_str(), C(255, 255, 255), false, 126);
-
-                            // Row 2 (ty + 46): 5x 3D Gold Stars + Rating Tag
-                            int earnedStars = std::clamp(se.bestStars, 0, 5);
-                            for (int s = 0; s < 5; s++) {
-                                drawSmallStarAA(fb, (float)(metaX + 14 + s * 28), (float)(ty + 60), 10.5f,
-                                                C(202, 138, 4), g_themeTrimSecondary, (s < earnedStars));
-                            }
-                            if (se.isFullCombo) {
-                                drawTextHDRight(fb, metaX + metaW - 4, ty + 47, "FC!", C(253, 224, 71), true, 110);
-                            } else if (earnedStars > 0) {
-                                char stTxt[24];
-                                snprintf(stTxt, sizeof(stTxt), "%d/5*", earnedStars);
-                                drawTextHDRight(fb, metaX + metaW - 4, ty + 47, stTxt, g_themeTrimSecondary, false, 110);
-                            } else {
-                                drawTextHDRight(fb, metaX + metaW - 4, ty + 47, "NEW", C(125, 211, 252), false, 110);
-                            }
-
-                            // Row 3 (ty + 80): Active Difficulty Note Count
-                            char noteRowBuf[64];
-                            snprintf(noteRowBuf, sizeof(noteRowBuf), "%s: %d NOTES",
-                                     diffNames[selectedDiff], se.diffNoteCounts[selectedDiff]);
-                            drawTextHD(fb, metaX, ty + 80, noteRowBuf, diffCols[selectedDiff], false, metaW);
-
-                            // Row 4 (ty + 112): High Score or Genre + Year
-                            if (se.bestScore > 0) {
-                                char bestComma[32];
-                                formatCommaScoreBuf(se.bestScore, bestComma, sizeof(bestComma));
-                                char bestLine[64];
-                                snprintf(bestLine, sizeof(bestLine), "BEST: %s (%d%%)", bestComma, se.bestAccuracy);
-                                drawTextHD(fb, metaX, ty + 112, bestLine, C(253, 224, 71), false, metaW);
-                            } else {
-                                char genreLine[96];
-                                snprintf(genreLine, sizeof(genreLine), "%s • %s",
-                                         se.genre.empty() ? "Rock" : se.genre.c_str(),
-                                         se.year.empty() ? "2024" : se.year.c_str());
-                                drawTextHD(fb, metaX, ty + 112, genreLine, C(186, 200, 218), false, metaW);
-                            }
-
-                            // C. Full-Width Bottom Song Title & Artist Banner (ty + 152 .. ty + 234)
-                            int botBannerY = ty + 152;
-                            rect(fb, tx + 4, botBannerY, tileW - 8, tileH - 156,
-                                 isSel ? C(245, 248, 255) : C(8, 14, 26));
-                            hline(fb, tx + 4, tx + tileW - 5, botBannerY, 1,
-                                  isSel ? g_themeTrimPrimary : C(34, 50, 76));
-
-                            // Song Title (Full 418px width, crisp & bold)
-                            drawTextHD(fb, tx + 12, botBannerY + 8, se.title.c_str(),
-                                       isSel ? C(10, 14, 24) : C(255, 255, 255), isSel, tileW - 24);
-
-                            // Artist Name (Full 418px width)
-                            drawTextHD(fb, tx + 12, botBannerY + 42, se.artist.c_str(),
-                                       isSel ? C(15, 118, 110) : g_themeTrimPrimary, false, tileW - 24);
-                        }
-                    }
+                ui.dialog("Song options", b.pick.name, items, choice);
+            } else if (showDiffModal) {
+                const auto& se = catalog[selectedSong];
+                std::string note = g_tapMode.load() ? "L2  All Taps on" : "L2  All Taps off";
+                if (!se.isChapterEntry && !se.chapters.empty()) {
+                    note += "    Yellow / Blue   ";
+                    note += selectedChapterIdx ? se.chapters[selectedChapterIdx - 1].name : "From start";
                 }
-            } else {
-                // ================================================================
-                // MODE 0: ORIGINAL CLASSIC WHEEL LIST + RIGHT SHOWCASE CARD
-                // ================================================================
-                const int wheelX = 74;
-                const int wheelW = 1120;
-                if (catalog.empty()) {
-                    drawSlantedButton(fb, wheelX + 60, 460, wheelW - 120, 130, 0.14f,
-                                      lerpCol(g_themeBgSecondary, C(12, 24, 42), 135), g_themeTrimPrimary, 2);
-                    drawTextHDCentered(fb, 634, 482, "NO SONGS FOUND IN /DATA/GH", C(248, 113, 113), true);
-                    drawTextHDCentered(fb, 634, 534, "Download charts in Bridge Song Store or press [TRIANGLE] to rescan", C(203, 213, 225), false);
-                } else {
-                    const int visibleRows = 12;
-                    int startIdx = selectedSong - 5;
-                    if (startIdx + visibleRows > (int)catalog.size()) startIdx = (int)catalog.size() - visibleRows;
-                    if (startIdx < 0) startIdx = 0;
-
-                    int wheelY = 86;
-                    int lastGroupBucket = -1;
-
-                    for (int r = 0; r < visibleRows && (startIdx + r) < (int)catalog.size(); r++) {
-                        int idx = startIdx + r;
-                        const SongEntry& se = catalog[idx];
-                        bool isSel = (idx == selectedSong);
-
-                        if (g_songSortMode == SORT_AZ) {
-                            int b = getSongAlphaBucket(se);
-                            if (b != lastGroupBucket && r > 0 && wheelY < 900) {
-                                lastGroupBucket = b;
-                                char secBuf[128];
-                                snprintf(secBuf, sizeof(secBuf), "[%s]   •   %s   ([OPTIONS] SONG MENU / DELETE)",
-                                         g_alphaBucketShortLabels[b], g_alphaBucketFullNames[b]);
-                                drawSlantedButton(fb, wheelX, wheelY, wheelW, 30, 0.14f,
-                                                  lerpCol(g_themeBgSecondary, C(10, 18, 30), 130), g_themeTrimSecondary, 2);
-                                drawTextHDCentered(fb, wheelX + wheelW / 2, wheelY + 4, secBuf, g_themeTrimSecondary, false, wheelW - 40);
-                                wheelY += 34;
-                            } else if (r == 0) {
-                                lastGroupBucket = b;
-                                char secBuf[128];
-                                snprintf(secBuf, sizeof(secBuf), "[%s]   •   %s   ([OPTIONS] SONG MENU / DELETE)",
-                                         g_alphaBucketShortLabels[b], g_alphaBucketFullNames[b]);
-                                drawSlantedButton(fb, wheelX, wheelY, wheelW, 30, 0.14f,
-                                                  lerpCol(g_themeBgSecondary, C(10, 18, 30), 130), g_themeTrimPrimary, 2);
-                                drawTextHDCentered(fb, wheelX + wheelW / 2, wheelY + 4, secBuf, g_themeTrimPrimary, false, wheelW - 40);
-                                wheelY += 34;
-                            }
-                        } else if (r == 0 && wheelY < 900) {
-                            char secBuf[128];
-                            snprintf(secBuf, sizeof(secBuf), "SORTED BY: %s   •   [R2] CHANGE SORT   •   [OPTIONS] SONG MENU",
-                                     g_songSortNames[g_songSortMode]);
-                            drawSlantedButton(fb, wheelX, wheelY, wheelW, 30, 0.14f,
-                                              lerpCol(g_themeBgSecondary, C(10, 18, 30), 130), g_themeTrimPrimary, 2);
-                            drawTextHDCentered(fb, wheelX + wheelW / 2, wheelY + 4, secBuf, g_themeTrimPrimary, false, wheelW - 40);
-                            wheelY += 34;
-                        }
-
-                        int rowH = 52;
-                        const char* fmtBadge = se.audioFormatLabel.empty() ? "OGG" : se.audioFormatLabel.c_str();
-                        char rightMetaBuf[64];
-                        if (se.bestStars > 0 || se.bestScore > 0) {
-                            snprintf(rightMetaBuf, sizeof(rightMetaBuf), "[%s]  %d/5*", fmtBadge, se.bestStars);
-                        } else {
-                            snprintf(rightMetaBuf, sizeof(rightMetaBuf), "[%s]", fmtBadge);
-                        }
-
-                        bool isChecked = (g_checkedSongIndices.count(idx) > 0);
-
-                        if (isSel) {
-                            drawSlantedButton(fb, wheelX, wheelY, wheelW, rowH, 0.14f,
-                                              C(250, 250, 252), g_themeTrimPrimary, 3);
-                            drawSlantedButton(fb, wheelX + 6, wheelY + 6, 12, rowH - 12, 0.14f,
-                                              diffCols[selectedDiff], diffCols[selectedDiff], 1);
-                            vline(fb, wheelX + 360, wheelY + 10, wheelY + rowH - 10, 2, C(148, 163, 184));
-                            vline(fb, wheelX + wheelW - 255, wheelY + 10, wheelY + rowH - 10, 1, C(148, 163, 184));
-
-                            borderRect(fb, wheelX + 24, wheelY + 15, 20, 20, 2,
-                                       isChecked ? C(16, 185, 129) : C(220, 226, 235),
-                                       isChecked ? C(52, 211, 153) : C(100, 116, 139));
-                            if (isChecked) {
-                                drawTextHD(fb, wheelX + 28, wheelY + 15, "X", C(16, 185, 129), true);
-                            }
-
-                            drawTextHD(fb, wheelX + 54, wheelY + 13, se.artist.c_str(), C(14, 18, 28), false, 296);
-                            drawTextHD(fb, wheelX + 374, wheelY + 13, se.title.c_str(), C(14, 18, 28), false, 480);
-
-                            drawTextHDRight(fb, wheelX + wheelW - 92, wheelY + 13, rightMetaBuf,
-                                            (se.bestStars > 0) ? C(180, 83, 9) : C(15, 118, 110), false, 156);
-                            drawTextHDRight(fb, wheelX + wheelW - 16, wheelY + 13, se.lengthStr.c_str(), C(30, 41, 59), false, 70);
-                        } else {
-                            uint32_t fmtBadgeCol = (se.bestStars > 0)
-                                ? (se.isFullCombo ? C(253, 224, 71) : C(52, 211, 153))
-                                : C(125, 211, 252);
-                            drawSlantedButton(fb, wheelX, wheelY, wheelW, rowH, 0.14f,
-                                              lerpCol(g_themeBgSecondary, C(12, 24, 42), 130),
-                                              g_themeTrimSecondary, 2);
-                            vline(fb, wheelX + 360, wheelY + 12, wheelY + rowH - 12, 1, C(36, 54, 82));
-                            vline(fb, wheelX + wheelW - 255, wheelY + 12, wheelY + rowH - 12, 1, C(36, 54, 82));
-
-                            borderRect(fb, wheelX + 24, wheelY + 15, 20, 20, 1,
-                                       isChecked ? C(16, 185, 129) : C(22, 34, 52),
-                                       isChecked ? C(52, 211, 153) : C(50, 68, 92));
-                            if (isChecked) {
-                                drawTextHD(fb, wheelX + 28, wheelY + 15, "X", C(52, 211, 153), true);
-                            }
-
-                            drawTextHD(fb, wheelX + 54, wheelY + 13, se.artist.c_str(),
-                                       isChecked ? C(167, 243, 208) : C(226, 232, 240), false, 296);
-                            drawTextHD(fb, wheelX + 374, wheelY + 13, se.title.c_str(), C(186, 200, 218), false, 480);
-
-                            drawTextHDRight(fb, wheelX + wheelW - 92, wheelY + 13, rightMetaBuf, fmtBadgeCol, false, 156);
-                            drawTextHDRight(fb, wheelX + wheelW - 16, wheelY + 13, se.lengthStr.c_str(), C(148, 163, 184), false, 70);
-                        }
-                        wheelY += rowH + 4;
-                    }
-                }
-
-                // RIGHT COLUMN: SHOWCASE CARD (x = 1230..1850)
-                if (!catalog.empty()) {
-                    const SongEntry& cur = catalog[selectedSong];
-
-                    const int boxX = 1360;
-                    const int boxY = 88;
-                    borderRect(fb, boxX - 4, boxY - 4, ALBUM_BOX_W + 8, ALBUM_BOX_H + 8, 2,
-                               lerpCol(g_themeBgSecondary, C(15, 23, 42), 120), g_themeTrimPrimary);
-
-                    if (getCachedAlbumArt(cur.albumArtPath)) {
-                        for (int row = 0; row < ALBUM_BOX_H; row++) {
-                            memcpy(fb + (size_t)(boxY + row) * W + boxX,
-                                   g_cachedAlbumArtPixels + (size_t)row * ALBUM_BOX_W,
-                                   (size_t)ALBUM_BOX_W * 4);
-                        }
-                        hline(fb, boxX, boxX + ALBUM_BOX_W - 1, boxY, 1, g_themeTrimPrimary);
-                        hline(fb, boxX, boxX + ALBUM_BOX_W - 1, boxY + ALBUM_BOX_H - 1, 1, C(15, 23, 42));
-                    } else {
-                        gradRectV(fb, boxX, boxY, ALBUM_BOX_W, ALBUM_BOX_H, g_themeBgPrimary, g_themeBgSecondary);
-                        float vcx = (float)(boxX + ALBUM_BOX_W / 2);
-                        float vcy = (float)(boxY + ALBUM_BOX_H / 2);
-                        fillEllipseAA(fb, vcx, vcy, 132.0f, 132.0f, C(12, 16, 24));
-                        fillEllipseAA(fb, vcx, vcy, 126.0f, 126.0f, C(28, 36, 52));
-                        fillEllipseAA(fb, vcx, vcy, 96.0f, 96.0f, C(16, 22, 34));
-                        fillEllipseAA(fb, vcx, vcy, 44.0f, 44.0f, g_themeTrimPrimary);
-                        fillEllipseAA(fb, vcx, vcy, 38.0f, 38.0f, C(15, 23, 42));
-                        fillEllipseAA(fb, vcx, vcy, 10.0f, 10.0f, C(226, 232, 240));
-                        drawTextHDCentered(fb, boxX + ALBUM_BOX_W / 2, boxY + 20, cur.artist.c_str(), C(186, 200, 218), false, 330);
-                        drawTextHDCentered(fb, boxX + ALBUM_BOX_W / 2, boxY + ALBUM_BOX_H - 36, cur.album.c_str(), g_themeTrimPrimary, false, 330);
-                    }
-
-                    drawSlantedButton(fb, 1230, 458, 620, 80, 0.12f,
-                                      lerpCol(g_themeBgSecondary, C(12, 20, 36), 130), g_themeTrimPrimary, 2);
-                    drawTextHDCentered(fb, 1540, 466, cur.title.c_str(), C(255, 255, 255), false, 580);
-                    drawTextHDCentered(fb, 1540, 500, cur.artist.c_str(), g_themeTrimPrimary, false, 580);
-
-                    borderRect(fb, 1230, 546, 620, 132, 2,
-                               lerpCol(g_themeBgSecondary, C(10, 18, 32), 130), g_themeTrimSecondary);
-                    vline(fb, 1540, 554, 670, 1, C(36, 54, 82));
-
-                    drawTextHD(fb, 1246, 558, "Album:", C(148, 163, 184), false);
-                    drawTextHD(fb, 1336, 558, cur.album.c_str(), C(255, 255, 255), false, 194);
-
-                    drawTextHD(fb, 1246, 596, "Genre:", C(148, 163, 184), false);
-                    drawTextHD(fb, 1336, 596, cur.genre.c_str(), C(226, 232, 240), false, 194);
-
-                    drawTextHD(fb, 1246, 634, "Year:", C(148, 163, 184), false);
-                    drawTextHD(fb, 1336, 634, cur.year.c_str(), C(226, 232, 240), false, 194);
-
-                    drawTextHD(fb, 1554, 558, "Charter:", C(148, 163, 184), false);
-                    drawTextHD(fb, 1668, 558, cur.charter.c_str(), C(255, 255, 255), false, 168);
-
-                    drawTextHD(fb, 1554, 596, "Length:", C(148, 163, 184), false);
-                    drawTextHD(fb, 1668, 596, cur.lengthStr.c_str(), C(226, 232, 240), false, 168);
-
-                    drawTextHD(fb, 1554, 634, "Format:", C(148, 163, 184), false);
-                    const char* curFmt = cur.audioFormatLabel.empty() ? "OGG" : cur.audioFormatLabel.c_str();
-                    drawTextHD(fb, 1668, 634, curFmt, C(52, 211, 153), false, 168);
-
-                    borderRect(fb, 1230, 686, 620, 128, 2,
-                               lerpCol(g_themeBgSecondary, C(10, 18, 32), 130), g_themeTrimPrimary);
-                    vline(fb, 1554, 694, 806, 1, C(36, 54, 82));
-
-                    if (cur.bestScore > 0) {
-                        char bestScoreComma[32];
-                        formatCommaScoreBuf(cur.bestScore, bestScoreComma, sizeof(bestScoreComma));
-                        char hsBuf[64];
-                        snprintf(hsBuf, sizeof(hsBuf), "HIGH SCORE: %s", bestScoreComma);
-                        drawTextHD(fb, 1246, 696, hsBuf, C(253, 224, 71), false, 300);
-
-                        char streakAccBuf[64];
-                        snprintf(streakAccBuf, sizeof(streakAccBuf), "STREAK: %d  |  ACC: %d%%",
-                                 cur.bestStreak, cur.bestAccuracy);
-                        drawTextHD(fb, 1246, 734, streakAccBuf, C(52, 211, 153), false, 300);
-                    } else {
-                        drawTextHD(fb, 1246, 696, "HIGH SCORE: 0 (UNPLAYED)", C(148, 163, 184), false, 300);
-                        drawTextHD(fb, 1246, 734, "STREAK: 0 NOTES  |  ACC: 0%", C(100, 116, 139), false, 300);
-                    }
-
-                    char playsNotesBuf[64];
-                    snprintf(playsNotesBuf, sizeof(playsNotesBuf), "EXPERT: %d NOTES  |  PLAYS: %d",
-                             cur.diffNoteCounts[3], cur.playCount);
-                    drawTextHD(fb, 1246, 772, playsNotesBuf, C(203, 213, 225), false, 300);
-
-                    int earnedStars = std::clamp(cur.bestStars, 0, 5);
-                    for (int s = 0; s < 5; s++) {
-                        float starCx = 1604.0f + s * 48.0f;
-                        float starCy = 730.0f;
-                        drawSmallStarAA(fb, starCx, starCy, 15.0f, C(202, 138, 4), g_themeTrimSecondary, (s < earnedStars));
-                    }
-                    char starLabelBuf[64];
-                    if (earnedStars == 0 && cur.bestScore == 0) {
-                        snprintf(starLabelBuf, sizeof(starLabelBuf), "0 / 5 GOLD STARS");
-                        drawTextHDCentered(fb, 1700, 772, starLabelBuf, C(148, 163, 184), false, 275);
-                    } else {
-                        snprintf(starLabelBuf, sizeof(starLabelBuf), "%d / 5 GOLD STARS%s",
-                                 earnedStars, cur.isFullCombo ? " (FC!)" : "");
-                        drawTextHDCentered(fb, 1700, 772, starLabelBuf, g_themeTrimSecondary, false, 275);
-                    }
-
-                    borderRect(fb, 1230, 824, 620, 88, 2,
-                               lerpCol(g_themeBgSecondary, C(10, 18, 32), 130), g_themeTrimSecondary);
-                    for (int d = 0; d < 4; d++) {
-                        int cellX = 1244 + d * 150;
-                        bool isCurDiff = (d == selectedDiff);
-                        drawSlantedButton(fb, cellX, 834, 138, 68, 0.12f,
-                                          isCurDiff ? C(250, 250, 252) : lerpCol(g_themeBgSecondary, C(12, 24, 42), 135),
-                                          diffCols[d], isCurDiff ? 3 : 2);
-                        drawTextHDCentered(fb, cellX + 69, 840, diffNames[d],
-                                           isCurDiff ? C(14, 18, 28) : diffCols[d], false, 124);
-                        char dnBuf[32];
-                        snprintf(dnBuf, sizeof(dnBuf), "%d", cur.diffNoteCounts[d]);
-                        drawTextHDCentered(fb, cellX + 69, 868, dnBuf,
-                                           isCurDiff ? C(30, 41, 59) : C(226, 232, 240), false, 124);
-                    }
-                }
+                ui.dialog("Difficulty", b.pick.name, std::vector<std::string>(stage::difficulty,
+                          stage::difficulty + 4), selectedDiff, false, note);
+            } else if (scanBannerTimer > 0) {
+                --scanBannerTimer;
+                ui.toast(scanBannerText);
             }
-
-            if (g_alphaSidebarFocused) {
-                int callY = std::clamp(sbY + 6 + activeBucket * 28 + (activeBucket >= 1 ? 6 : 0) + (activeBucket >= 27 ? 6 : 0) - 10, 92, 860);
-                drawSlantedButton(fb, sbX + sbW + 8, callY, 440, 48, 0.14f, C(12, 22, 38), C(253, 224, 71), 2);
-                char callBuf[96];
-                snprintf(callBuf, sizeof(callBuf), "QUICK JUMP: [%s] %s  (%d SONGS)",
-                         g_alphaBucketShortLabels[activeBucket],
-                         g_alphaBucketFullNames[activeBucket],
-                         bucketCounts[activeBucket]);
-                drawTextHD(fb, sbX + sbW + 24, callY + 12, callBuf, C(253, 224, 71), false, 405);
-            }
-
-            // Bottom Floating Translucent Liquid Glass Dock with DualShock 4 Button Icons
-            drawLiquidGlassBox(fb, 24, H - 62, W - 48, 52, 16,
-                               lerpCol(g_themeBgSecondary, C(8, 16, 28), 115), g_themeTrimPrimary, 155, 2);
-            drawPSButtonIcon(fb, 80.0f, (float)(H - 36), 13.0f, 'X');
-            drawTextHD(fb, 102, H - 48, "PLAY", C(255, 255, 255), false);
-
-            drawPSButtonIcon(fb, 255.0f, (float)(H - 32), 13.0f, 'S');
-            char selBtnBuf[48];
-            if (g_checkedSongIndices.empty()) {
-                snprintf(selBtnBuf, sizeof(selBtnBuf), "CHECK/SELECT");
-            } else {
-                snprintf(selBtnBuf, sizeof(selBtnBuf), "CHECK (%zu SEL)", g_checkedSongIndices.size());
-            }
-            drawTextHD(fb, 277, H - 46, selBtnBuf, g_checkedSongIndices.empty() ? g_themeTrimPrimary : C(52, 211, 153), false);
-
-            drawPSButtonIcon(fb, 545.0f, (float)(H - 32), 13.0f, 'T');
-            drawTextHD(fb, 567, H - 46, "RESCAN", g_themeTrimSecondary, false);
-            char tracklistHudBuf[160];
-            snprintf(tracklistHudBuf, sizeof(tracklistHudBuf), "[OPTIONS] MENU / VIEW   [R2] SORT: %s   [L1/R1] A-Z JUMP",
-                     g_songSortNames[g_songSortMode]);
-            drawTextHD(fb, 720, H - 46, tracklistHudBuf, C(52, 211, 153), false, 880);
-            drawPSButtonIcon(fb, 1650.0f, (float)(H - 32), 13.0f, 'O');
-            drawTextHD(fb, 1672, H - 46, "MAIN MENU", C(248, 113, 113), false);
-
-            if (scanBannerTimer > 0) {
-                scanBannerTimer--;
-                drawSlantedButton(fb, 480, 946, 960, 52, 0.14f, C(6, 42, 28), C(52, 211, 153), 2);
-                drawTextHDCentered(fb, 960, 958, scanBannerText, C(167, 243, 208), false, 920);
-            }
-
-            // ================================================================
-            // SONG OPTIONS / DELETE SUB-MENU MODAL ([OPTIONS] ON SONG TITLE)
-            // ================================================================
-            if (showSongOptionsModal && !catalog.empty()) {
-                const SongEntry& cur = catalog[selectedSong];
-                rectAlpha(fb, 0, 0, W, H, C(3, 8, 18), 210);
-
-                const int mw = 940;
-                const int mh = 610;
-                const int mx = (W - mw) / 2;
-                const int my = (H - mh) / 2;
-
-                borderRect(fb, mx, my, mw, mh, 3, lerpCol(g_themeBgSecondary, C(12, 22, 38), 115), g_themeTrimPrimary);
-                hline(fb, mx + 4, mx + mw - 4, my + 4, 2, g_themeTrimSecondary);
-
-                drawTextHDCentered(fb, W / 2, my + 22, "SONG OPTIONS & MANAGEMENT", C(255, 255, 255), true);
-                drawTextHDCentered(fb, W / 2, my + 68, cur.title.c_str(), g_themeTrimPrimary, false, mw - 80);
-
-                char metaSub[160];
-                snprintf(metaSub, sizeof(metaSub), "%s   •   FORMAT: %s   •   LENGTH: %s",
-                         cur.artist.c_str(),
-                         cur.audioFormatLabel.empty() ? "OGG" : cur.audioFormatLabel.c_str(),
-                         cur.lengthStr.c_str());
-                drawTextHDCentered(fb, W / 2, my + 98, metaSub, C(186, 200, 218), false, mw - 80);
-
-                if (confirmDeleteBulkPrompt) {
-                    borderRect(fb, mx + 56, my + 150, mw - 112, 310, 3, C(36, 10, 18), C(248, 113, 113));
-                    char bulkTitle[128];
-                    snprintf(bulkTitle, sizeof(bulkTitle), "PERMANENTLY BULK DELETE %zu SONGS FROM PS4 STORAGE?", g_checkedSongIndices.size());
-                    drawTextHDCentered(fb, W / 2, my + 180, bulkTitle, C(248, 113, 113), true, mw - 140);
-                    drawTextHDCentered(fb, W / 2, my + 230,
-                                       "This will permanently delete all selected song folders and chart files from /data/GH.",
-                                       C(253, 224, 71), false, mw - 150);
-                    drawTextHDCentered(fb, W / 2, my + 270,
-                                       "You can reinstall any song anytime from the Enchor.us Bridge Store.",
-                                       C(203, 213, 225), false, mw - 150);
-
-                    drawSlantedButton(fb, mx + 110, my + 370, 330, 56, 0.14f, C(220, 38, 38), C(255, 255, 255), 3);
-                    drawTextHDCentered(fb, mx + 275, my + 384, "[X] CONFIRM BULK DELETE", C(255, 255, 255), false, 300);
-
-                    drawSlantedButton(fb, mx + 500, my + 370, 330, 56, 0.14f, C(15, 25, 44), g_themeTrimPrimary, 2);
-                    drawTextHDCentered(fb, mx + 665, my + 384, "[O] CANCEL & KEEP SONGS", C(226, 232, 240), false, 300);
-                } else if (confirmDeleteSongPrompt) {
-                    borderRect(fb, mx + 56, my + 150, mw - 112, 310, 3, C(36, 10, 18), C(248, 113, 113));
-                    drawTextHDCentered(fb, W / 2, my + 180, "PERMANENTLY DELETE SONG DATA FROM PS4?", C(248, 113, 113), true, mw - 140);
-                    drawTextHDCentered(fb, W / 2, my + 230, cur.folder().c_str(), C(253, 224, 71), false, mw - 150);
-                    drawTextHDCentered(fb, W / 2, my + 270,
-                                       "This removes the song folder and all audio/chart files from /data/GH.",
-                                       C(226, 232, 240), false, mw - 150);
-                    drawTextHDCentered(fb, W / 2, my + 306,
-                                       "You can reinstall this song anytime from the Enchor.us Bridge Store.",
-                                       C(148, 163, 184), false, mw - 150);
-
-                    drawSlantedButton(fb, mx + 110, my + 370, 330, 56, 0.14f, C(220, 38, 38), C(255, 255, 255), 3);
-                    drawTextHDCentered(fb, mx + 275, my + 384, "[X] CONFIRM DELETE", C(255, 255, 255), false, 300);
-
-                    drawSlantedButton(fb, mx + 500, my + 370, 330, 56, 0.14f, C(15, 25, 44), g_themeTrimPrimary, 2);
-                    drawTextHDCentered(fb, mx + 665, my + 384, "[O] KEEP SONG", C(226, 232, 240), false, 300);
-                } else {
-                    int numOpts = 5;
-                    std::string optLabels[5];
-                    uint32_t optCols[5];
-
-                    if (g_checkedSongIndices.empty()) {
-                        optLabels[0] = "PLAY SONG (SELECT DIFFICULTY)";
-                        optLabels[1] = (g_songBrowserStyle == 1)
-                            ? "BROWSER LAYOUT: < APP-TILE GRID >   [LEFT/RIGHT/X]"
-                            : "BROWSER LAYOUT: < CLASSIC WHEEL LIST >   [LEFT/RIGHT/X]";
-                        optLabels[2] = "RANDOMIZE HIGHWAY THEME";
-                        optLabels[3] = "DELETE SONG FROM PS4 STORAGE (/DATA/GH)";
-                        optLabels[4] = "BACK TO TRACKLIST";
-                        optCols[0] = C(52, 211, 153);
-                        optCols[1] = C(56, 189, 248);
-                        optCols[2] = g_themeTrimPrimary;
-                        optCols[3] = C(248, 113, 113);
-                        optCols[4] = C(148, 163, 184);
-                    } else {
-                        char bulkBtnStr[128];
-                        snprintf(bulkBtnStr, sizeof(bulkBtnStr), "DELETE ALL CHECKED SONGS (%zu SONGS FROM PS4 DISK)", g_checkedSongIndices.size());
-                        optLabels[0] = "PLAY SONG (SELECT DIFFICULTY)";
-                        optLabels[1] = bulkBtnStr;
-                        optLabels[2] = "CLEAR / UNCHECK ALL SONGS";
-                        optLabels[3] = "DELETE THIS CURRENT SONG FROM PS4 STORAGE";
-                        optLabels[4] = "BACK TO TRACKLIST";
-                        optCols[0] = C(52, 211, 153);
-                        optCols[1] = C(248, 113, 113);
-                        optCols[2] = C(253, 224, 71);
-                        optCols[3] = C(248, 113, 113);
-                        optCols[4] = C(148, 163, 184);
-                    }
-
-                    int optRowH = 56;
-                    int optPitch = 68;
-
-                    for (int o = 0; o < numOpts; o++) {
-                        int ry = my + 148 + o * optPitch;
-                        bool isSel = (o == songOptionsCursor);
-                        drawSlantedButton(fb, mx + 56, ry, mw - 112, optRowH, 0.14f,
-                                          isSel ? C(250, 250, 252) : lerpCol(g_themeBgSecondary, C(12, 24, 42), 135),
-                                          optCols[o], isSel ? 3 : 2);
-                        drawTextHDCentered(fb, W / 2, ry + (optRowH - 28) / 2, optLabels[o].c_str(),
-                                           isSel ? C(14, 18, 28) : optCols[o], isSel, mw - 150);
-                    }
-                }
-
-                drawPSButtonIcon(fb, (float)(mx + 200), (float)(my + mh - 36), 13.0f, 'X');
-                drawTextHD(fb, mx + 222, my + mh - 50, "CONFIRM OPTION", C(52, 211, 153), false);
-                drawPSButtonIcon(fb, (float)(mx + 570), (float)(my + mh - 36), 13.0f, 'O');
-                drawTextHD(fb, mx + 592, my + mh - 50, "CLOSE MENU", C(248, 113, 113), false);
-            }
-
-            // ================================================================
-            // POST-TRACK-SELECTION DIFFICULTY POP-UP MODAL (WITH AUDIO FORMAT)
-            // ================================================================
-            if (showDiffModal && !catalog.empty()) {
-                const SongEntry& cur = catalog[selectedSong];
-                rectAlpha(fb, 0, 0, W, H, C(3, 8, 18), 205);
-
-                const int mw = 900;
-                const int mh = 620;
-                const int mx = (W - mw) / 2;
-                const int my = (H - mh) / 2;
-
-                borderRect(fb, mx, my, mw, mh, 3, lerpCol(g_themeBgSecondary, C(12, 22, 38), 115), g_themeTrimPrimary);
-                hline(fb, mx + 4, mx + mw - 4, my + 4, 2, g_themeTrimSecondary);
-
-                drawTextHDCentered(fb, W / 2, my + 22, "SELECT DIFFICULTY", C(255, 255, 255), true);
-                drawTextHDCentered(fb, W / 2, my + 78, cur.title.c_str(), g_themeTrimPrimary, false, mw - 80);
-
-                char diffSubHeader[160];
-                snprintf(diffSubHeader, sizeof(diffSubHeader), "%s   •   AUDIO FORMAT: %s   •   %s",
-                         cur.artist.c_str(),
-                         cur.audioFormatLabel.empty() ? "OGG" : cur.audioFormatLabel.c_str(),
-                         cur.lengthStr.c_str());
-                drawTextHDCentered(fb, W / 2, my + 110, diffSubHeader, C(186, 200, 218), false, mw - 80);
-
-                for (int d = 0; d < 4; d++) {
-                    int ry = my + 156 + d * 90;
-                    bool isSel = (d == selectedDiff);
-
-                    if (isSel) {
-                        drawSlantedButton(fb, mx + 48, ry, mw - 96, 74, 0.16f,
-                                          C(250, 250, 252), diffCols[d], 3);
-                        drawSlantedButton(fb, mx + 58, ry + 10, 14, 54, 0.16f,
-                                          diffCols[d], diffCols[d], 1);
-                        drawTextHD(fb, mx + 88, ry + 10, diffNames[d], C(14, 18, 28), false);
-                        drawTextHD(fb, mx + 88, ry + 38, diffDescs[d], C(51, 65, 85), false, 500);
-
-                        char notePill[48];
-                        snprintf(notePill, sizeof(notePill), "%d NOTES", cur.diffNoteCounts[d]);
-                        drawTextHDRight(fb, mx + mw - 72, ry + 22, notePill, C(14, 18, 28), false);
-                    } else {
-                        drawSlantedButton(fb, mx + 48, ry, mw - 96, 74, 0.16f,
-                                          lerpCol(g_themeBgSecondary, C(12, 24, 42), 135), diffCols[d], 2);
-                        drawSlantedButton(fb, mx + 58, ry + 12, 10, 50, 0.16f,
-                                          diffCols[d], diffCols[d], 1);
-                        drawTextHD(fb, mx + 88, ry + 10, diffNames[d], diffCols[d], false);
-                        drawTextHD(fb, mx + 88, ry + 38, diffDescs[d], C(186, 200, 218), false, 500);
-
-                        char notePill[48];
-                        snprintf(notePill, sizeof(notePill), "%d NOTES", cur.diffNoteCounts[d]);
-                        drawTextHDRight(fb, mx + mw - 72, ry + 22, notePill, C(226, 232, 240), false);
-                    }
-                }
-
-                drawPSButtonIcon(fb, (float)(mx + 145), (float)(my + mh - 38), 14.0f, 'X');
-                drawTextHD(fb, mx + 168, my + mh - 52, "START GIG NOW", C(52, 211, 153), false);
-
-                drawPSButtonIcon(fb, (float)(mx + 440), (float)(my + mh - 38), 14.0f, 'O');
-                drawTextHD(fb, mx + 464, my + mh - 52, "BACK TO SETLIST", C(248, 113, 113), false);
-
-                drawTextHDRight(fb, mx + mw - 48, my + mh - 52,
-                                g_tapMode.load() ? "[L2] TAP: ON" : "[L2] STRUM", g_themeTrimPrimary, false);
-            }
-
             flip();
             continue;
         }
@@ -8952,276 +7312,36 @@ int main() {
         // SCREEN 4: AUTHENTIC GUITAR HERO "GIG SUMMARY / SHOW RESULTS" SCREEN
         // ====================================================================
         if (state == STATE_RESULTS) {
-            if (pressed & ORBIS_PAD_BUTTON_UP) {
-                resultsCursor = (resultsCursor - 1 + 3) % 3;
-            }
-            if (pressed & ORBIS_PAD_BUTTON_DOWN) {
-                resultsCursor = (resultsCursor + 1) % 3;
-            }
-            if (resultsCursor == 2 && (pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT))) {
-                int delta = (pressed & ORBIS_PAD_BUTTON_LEFT) ? 3 : 1;
-                selectedDiff = (selectedDiff + delta) % 4;
-            }
-            if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
-                if (!catalog.empty()) {
-                    songOutroFrames = 0;
-                    startSongSession(catalog[selectedSong], selectedDiff, 0.0, chart, g);
-                    cachedSectionIdx = 0;
-                }
-                flip();
-                continue;
-            }
-            if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
-                showDiffModal = false;
+            const int stickX = g_stickXDelta.exchange(0);
+            const int stickY = g_stickYDelta.exchange(0);
+            const bool prev = (pressed & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_LEFT)) || stickY < 0 || stickX < 0;
+            const bool next = (pressed & (ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_RIGHT)) || stickY > 0 || stickX > 0;
+            resultsCursor = menu::wrap(resultsCursor + int(next) - int(prev), 3);
+            const bool accept = pressed & ORBIS_PAD_BUTTON_CROSS;
+            if ((pressed & ORBIS_PAD_BUTTON_CIRCLE) || (accept && resultsCursor == 0)) {
                 songOutroFrames = 0;
                 ensureMenuBackdropVideoOpen(true);
                 g_appState.store(STATE_TRACKLIST);
                 flip();
                 continue;
             }
-            if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                if (resultsCursor == 0) {
-                    showDiffModal = false;
+            if ((pressed & ORBIS_PAD_BUTTON_SQUARE) || (accept && resultsCursor == 1)) {
+                if (selectedSong >= 0 && selectedSong < int(catalog.size())) {
                     songOutroFrames = 0;
-                    ensureMenuBackdropVideoOpen(true);
-                    g_appState.store(STATE_TRACKLIST);
+                    pauseSectionCursor = 0;
+                    cachedSectionIdx = 0;
+                    startSongSession(catalog[selectedSong], selectedDiff, 0.0, chart, g);
                     flip();
                     continue;
-                } else if (resultsCursor == 1) {
-                    if (!catalog.empty()) {
-                        songOutroFrames = 0;
-                        startSongSession(catalog[selectedSong], selectedDiff, 0.0, chart, g);
-                        cachedSectionIdx = 0;
-                    }
-                    flip();
-                    continue;
-                } else if (resultsCursor == 2) {
-                    selectedDiff = (selectedDiff + 1) % 4;
                 }
+            } else if (accept && resultsCursor == 2) {
+                // Keep the completed run's difficulty separate from the next attempt.
+                selectedDiff = menu::wrap(selectedDiff + 1, 4);
             }
-
-            // Live 1080p60 Video Backdrop with macOS 26/27 spatial glass ambient tint matching active theme
-            renderMenuBackdrop(fb, 42);
-            rectAlpha(fb, 0, 0, W, H, lerpCol(g_themeBgPrimary, C(4, 8, 18), 140), 72);
-
-            uint32_t themeGlassBase = lerpCol(g_themeBgSecondary, C(10, 18, 36), 110);
-            uint32_t themeCardFill  = lerpCol(g_themeBgSecondary, C(14, 24, 46), 120);
-
-            // Top Liquid Glass Hero Banner ("SONG COMPLETE  •  PERFORMANCE SUMMARY")
-            drawLiquidGlassModal(fb, 90, 28, W - 180, 118, g_themeTrimPrimary, g_themeTrimSecondary, themeGlassBase);
-            fillEllipseAA(fb, 130.0f, 60.0f, 11.0f, 11.0f, C(52, 211, 153), 85);
-            fillEllipseAA(fb, 130.0f, 60.0f, 6.0f, 6.0f, C(167, 243, 208), 255);
-            drawTextHD(fb, 150, 42, "SONG COMPLETE  •  PERFORMANCE SUMMARY", g_themeTrimPrimary, true, 1200);
-            char songSub[256];
-            snprintf(songSub, sizeof(songSub), "%s  —  %s", chart.title.c_str(), chart.artist.c_str());
-            drawTextHD(fb, 130, 94, songSub, g_themeFontPrimary, false, 1220);
-
-            // Difficulty & Lead Instrument Glass Pill on Right of Header
-            drawLiquidGlassBox(fb, W - 404, 44, 288, 86, 18, themeCardFill, diffCols[selectedDiff], 215, 2);
-            rectAlpha(fb, W - 384, 47, 248, 2, C(255, 255, 255), 180);
-            drawTextHDCentered(fb, W - 260, 54, diffNames[selectedDiff], diffCols[selectedDiff], false, 260);
-            drawTextHDCentered(fb, W - 260, 90, "LEAD 5-FRET GUITAR", g_themeFontSecondary, false, 260);
-
-            int totalJudged = g.notesHit + g.misses;
-            int pct = (totalJudged > 0) ? (g.notesHit * 100) / totalJudged : 100;
-            bool isFullCombo = (totalJudged > 0 && g.misses == 0 && g.overstrums == 0);
-            int stars = g.getStarRating();
-
-            // Left Column (x = 90..1060): Liquid Glass Trophy & Bento Stats Showcase
-            drawLiquidGlassModal(fb, 90, 160, 970, 586, g_themeTrimPrimary, g_themeTrimSecondary, themeGlassBase);
-
-            // Dedicated Frosted Glass Star Showcase Tray inside Left Modal (516px wide, properly scaled 3D stars!)
-            drawLiquidGlassBox(fb, 122, 184, 516, 104, 18, lerpCol(themeCardFill, C(8, 14, 28), 120), g_themeTrimPrimary, 195, 2);
-            rectAlpha(fb, 142, 187, 476, 2, C(255, 255, 255), 175);
-            for (int s = 0; s < 5; s++) {
-                int sx = 186 + s * 97;
-                int sy = 236;
-                bool earned = (s < stars);
-                if (earned) {
-                    uint32_t auraCol = isFullCombo ? C(253, 224, 71) : g_themeTrimPrimary;
-                    fillEllipseAA(fb, (float)sx, (float)sy, 38.0f, 38.0f, auraCol, 68);
-                    fillEllipseAA(fb, (float)sx, (float)sy, 26.0f, 26.0f, C(253, 224, 71), 110);
-                    uint32_t outerC = isFullCombo ? C(234, 179, 8) : C(217, 119, 6);
-                    uint32_t innerC = isFullCombo ? C(255, 252, 205) : C(253, 224, 71);
-                    drawGoldStarEmblemScaled(fb, sx, sy, 0.56f, 1.0, outerC, innerC, C(24, 28, 40));
-                } else {
-                    drawGoldStarEmblemScaled(fb, sx, sy, 0.52f, 0.0, C(55, 68, 92), C(30, 41, 59), C(15, 23, 42));
-                }
-            }
-
-            // Widened Iridescent Performance Rank Glass Card (w = 376px, zero text overlap or clipping!)
-            const char* rankTitle = (isFullCombo) ? "FULL COMBO!" :
-                                    (pct >= 98)   ? "GRANDMASTER" :
-                                    (stars >= 5)  ? "5-STAR PRO" :
-                                    (stars == 4)  ? "LEAD AXEMAN" :
-                                    (stars == 3)  ? "STAGE ROCKER" : "RISING STAR";
-            uint32_t rankCol = isFullCombo ? C(253, 224, 71) : (stars >= 5 ? C(52, 211, 153) : g_themeTrimPrimary);
-            drawLiquidGlassBox(fb, 652, 184, 376, 104, 18, themeCardFill, rankCol, 220, 2);
-            rectAlpha(fb, 674, 187, 332, 2, C(255, 255, 255), 185);
-            drawLiquidGlassBox(fb, 676, 198, 328, 28, 8, lerpCol(g_themeBgPrimary, C(8, 14, 28), 150), rankCol, 200, 1);
-            drawTextHDCentered(fb, 840, 200, "PERFORMANCE RANK", g_themeFontSecondary, false, 310);
-            drawTextHDCentered(fb, 840, 240, rankTitle, rankCol, true, 348);
-
-            // Final Score Odometer Liquid Glass Hero Card
-            char scFormatted[32];
-            formatCommaScoreBuf(g.score, scFormatted, sizeof(scFormatted));
-            drawLiquidGlassBox(fb, 122, 304, 906, 94, 18, lerpCol(themeCardFill, C(6, 12, 26), 130), g_themeTrimPrimary, 215, 2);
-            rectAlpha(fb, 146, 307, 858, 2, C(255, 255, 255), 175);
-            drawLiquidGlassBox(fb, 136, 322, 10, 58, 5, C(253, 224, 71), C(255, 255, 255), 245, 1);
-            drawTextHD(fb, 164, 336, "FINAL GIG SCORE", g_themeFontPrimary, false);
-            drawTextHDRight(fb, 998, 322, scFormatted, C(253, 224, 71), true);
-
-            // 4-Row Colorful Bento Stats Breakdown Cards with Right-Aligned Glass Value Pills
-            char valHit[64], valAcc[64], valStreak[64], valOver[64];
-            snprintf(valHit, sizeof(valHit), "%d / %d NOTES", g.notesHit, totalJudged);
-            snprintf(valAcc, sizeof(valAcc), "%d%% PRECISION", pct);
-            snprintf(valStreak, sizeof(valStreak), "%d NOTE STREAK", g.maxCombo);
-            snprintf(valOver, sizeof(valOver), "%d OVER  •  %d MISS", g.overstrums, g.misses);
-
-            const char* statLabels[4] = {
-                "NOTES HIT",
-                "NOTE ACCURACY",
-                "PEAK COMBO STREAK",
-                "CLEANLINESS & MISSES"
-            };
-            const char* statVals[4] = { valHit, valAcc, valStreak, valOver };
-            const uint32_t statColors[4] = {
-                g_themeTrimPrimary,
-                (pct >= 95) ? C(52, 211, 153) : C(250, 204, 21),
-                C(192, 132, 252),
-                (g.misses == 0 && g.overstrums == 0) ? C(52, 211, 153) : C(248, 113, 113)
-            };
-
-            for (int r = 0; r < 4; r++) {
-                int ry = 414 + r * 76;
-                drawLiquidGlassBox(fb, 122, ry, 906, 64, 16, themeCardFill, statColors[r], 195, 2);
-                drawLiquidGlassBox(fb, 136, ry + 12, 8, 40, 4, statColors[r], C(255, 255, 255), 245, 1);
-                drawTextHD(fb, 162, ry + 18, statLabels[r], g_themeFontPrimary, false);
-                drawLiquidGlassBox(fb, 668, ry + 10, 344, 44, 12, lerpCol(g_themeBgPrimary, C(6, 12, 24), 160), statColors[r], 215, 1);
-                drawTextHDCentered(fb, 840, ry + 18, statVals[r], statColors[r], false, 324);
-            }
-
-            // Right Column (x = 1084..1830): macOS 26/27 Section-by-Section Accuracy Analytics
-            drawLiquidGlassModal(fb, 1084, 160, 746, 586, g_themeTrimPrimary, g_themeTrimSecondary, themeGlassBase);
-            drawTextHDCentered(fb, 1457, 182, "SECTION ACCURACY ANALYTICS", g_themeTrimSecondary, false, 680);
-            hlineAlpha(fb, 1118, 1796, 222, 2, g_themeTrimPrimary, 135);
-
-            int maxSecRows = 7;
-            int numSecs = (int)chart.sections.size();
-            if (numSecs > 0) {
-                int step = std::max(1, (numSecs + maxSecRows - 1) / maxSecRows);
-                int rowDrawn = 0;
-                for (int sIdx = 0; sIdx < numSecs && rowDrawn < maxSecRows; sIdx += step, rowDrawn++) {
-                    double t0 = chart.sections[sIdx].time;
-                    double t1 = (sIdx + step < numSecs) ? chart.sections[sIdx + step].time : 999999.0;
-                    int sHit = 0, sTot = 0;
-                    for (const auto& n : chart.notes) {
-                        if (n.time >= t0 && n.time < t1) {
-                            if (n.hit || n.missed) {
-                                sTot++;
-                                if (n.hit) sHit++;
-                            }
-                        }
-                    }
-                    int sPct = (sTot > 0) ? (sHit * 100) / sTot : 100;
-                    int sy = 238 + rowDrawn * 69;
-                    uint32_t barCol = (sPct == 100) ? C(253, 224, 71) : (sPct >= 90 ? C(52, 211, 153) : g_themeTrimPrimary);
-                    drawLiquidGlassBox(fb, 1114, sy, 686, 58, 14, themeCardFill, barCol, 190, 1);
-                    drawTextHD(fb, 1136, sy + 15, chart.sections[sIdx].name.c_str(), g_themeFontPrimary, false, 355);
-
-                    // Sleek Glowing Capsule Progress Bar + Percentage
-                    int barX = 1504, barY = sy + 19, barW = 164, barH = 20;
-                    drawLiquidGlassBox(fb, barX, barY, barW, barH, 9, C(6, 12, 24), C(64, 92, 135), 210, 1);
-                    int fillW = ((barW - 6) * sPct) / 100;
-                    if (fillW > 0) {
-                        drawLiquidGlassBox(fb, barX + 3, barY + 3, std::max(8, fillW), barH - 6, 7, barCol, C(255, 255, 255), 240, 1);
-                    }
-
-                    char sPctBuf[16];
-                    snprintf(sPctBuf, sizeof(sPctBuf), "%d%%", sPct);
-                    drawTextHDRight(fb, 1782, sy + 15, sPctBuf, barCol, false);
-                }
-            } else {
-                double songDur = chart.notes.empty() ? 120.0 : (chart.notes.back().time + 1.0);
-                for (int seg = 0; seg < 5; seg++) {
-                    double t0 = (songDur * seg) / 5.0;
-                    double t1 = (songDur * (seg + 1)) / 5.0;
-                    int sHit = 0, sTot = 0;
-                    for (const auto& n : chart.notes) {
-                        if (n.time >= t0 && n.time <= t1 && (n.hit || n.missed)) {
-                            sTot++;
-                            if (n.hit) sHit++;
-                        }
-                    }
-                    int sPct = (sTot > 0) ? (sHit * 100) / sTot : 100;
-                    int sy = 244 + seg * 78;
-                    uint32_t barCol = (sPct == 100) ? C(253, 224, 71) : (sPct >= 90 ? C(52, 211, 153) : g_themeTrimPrimary);
-                    drawLiquidGlassBox(fb, 1114, sy, 686, 62, 14, themeCardFill, barCol, 190, 1);
-                    char segName[48];
-                    snprintf(segName, sizeof(segName), "STAGE SEGMENT %d", seg + 1);
-                    drawTextHD(fb, 1136, sy + 17, segName, g_themeFontPrimary, false);
-
-                    int barX = 1504, barY = sy + 21, barW = 164, barH = 20;
-                    drawLiquidGlassBox(fb, barX, barY, barW, barH, 9, C(6, 12, 24), C(64, 92, 135), 210, 1);
-                    int fillW = ((barW - 6) * sPct) / 100;
-                    if (fillW > 0) {
-                        drawLiquidGlassBox(fb, barX + 3, barY + 3, std::max(8, fillW), barH - 6, 7, barCol, C(255, 255, 255), 240, 1);
-                    }
-
-                    char sPctBuf[16];
-                    snprintf(sPctBuf, sizeof(sPctBuf), "%d%%", sPct);
-                    drawTextHDRight(fb, 1782, sy + 17, sPctBuf, barCol, false);
-                }
-            }
-
-            // Bottom Interactive macOS 26/27 Liquid Glass Post-Show Menu (3 Floating Capsules)
-            std::string diffBtnLabel = std::string("DIFFICULTY: < ") + diffNames[selectedDiff] + " >";
-            const char* resMenu[3] = {
-                "CONTINUE TO SETLIST",
-                "REPLAY SONG",
-                diffBtnLabel.c_str()
-            };
-            for (int m = 0; m < 3; m++) {
-                int bx = 90 + m * 590;
-                int by = 764;
-                int bw = 560;
-                int bh = 74;
-                bool isSel = (m == resultsCursor);
-                if (isSel) {
-                    drawSlantedButton(fb, bx, by, bw, bh, 0.14f, C(250, 250, 252), g_themeTrimPrimary, 3);
-                    drawLiquidGlassBox(fb, bx + 16, by + 14, 10, bh - 28, 5, g_themeTrimPrimary, C(255, 255, 255), 245, 1);
-                    drawTextHDCentered(fb, bx + bw / 2, by + 22, resMenu[m], C(12, 18, 30), false, bw - 50);
-                } else {
-                    drawSlantedButton(fb, bx, by, bw, bh, 0.14f,
-                                      themeCardFill, g_themeTrimSecondary, 2);
-                    drawTextHDCentered(fb, bx + bw / 2, by + 22, resMenu[m], g_themeFontPrimary, false, bw - 50);
-                }
-            }
-
-            // Use successful, required manual strums so held HOPOs and
-            // autoplay cannot bias the result towards an early or perfect hit.
-            if (g.timing.count) {
-                const auto& t = g.timing;
-                const int median = t.median();
-                char summary[96], detail[128];
-                if (median == 0)
-                    snprintf(summary, sizeof(summary), "%d STRUMS    /    MEDIAN ON TIME", t.count);
-                else
-                    snprintf(summary, sizeof(summary), "%d STRUMS    /    MEDIAN %d ms %s",
-                             t.count, std::abs(median), median < 0 ? "EARLY" : "LATE");
-                snprintf(detail, sizeof(detail), "%d EARLY      %d WITHIN 15 ms      %d LATE",
-                         t.early, t.count - t.early - t.late, t.late);
-                drawLiquidGlassBox(fb, 90, 863, 1740, 104, 18, themeCardFill, g_themeTrimPrimary, 192, 2);
-                drawTextHDCentered(fb, W/2, 880, summary, g_themeTrimSecondary, false, 1660);
-                drawTextHDCentered(fb, W/2, 922, detail, g_themeFontPrimary, false, 1660);
-            }
-
-            // Floating Translucent Glass Footer Dock
-            drawLiquidGlassBox(fb, 24, H - 62, W - 48, 52, 16,
-                               themeGlassBase, g_themeTrimPrimary, 195, 2);
-            drawTextHDCentered(fb, W / 2, H - 48,
-                               "[UP/DOWN] SELECT ACTION   [X] CONFIRM   [SQUARE] INSTANT REPLAY   [O] SETLIST BROWSER",
-                               g_themeTrimSecondary, false, 1840);
+            backdrop();
+            ui.results(chart.title, chart.artist, g.difficulty, selectedDiff, resultsCursor,
+                       {g.score, g.notesHit, g.misses, g.overstrums, g.maxCombo, g.getStarRating(),
+                        g.timing.early, g.timing.late, g.timing.count, g.timing.median()});
             flip();
             continue;
         }
@@ -9236,6 +7356,10 @@ int main() {
 
         if (state == STATE_PLAYING) {
             if (pressed & ORBIS_PAD_BUTTON_OPTIONS) {
+                quick=false;
+                pauseSectionCursor=int(cachedSectionIdx);
+                g_stickYDelta.store(0);
+                g_stickXDelta.store(0);
                 pauseCursor = 0;
                 g.clearInput();
                 g.feedback.clear();
@@ -9295,7 +7419,7 @@ int main() {
                 g_guitarDip.store(action.dip);
 
                 double lastNoteEnd = chart.notes.empty() ? 180.0 : (chart.notes.back().time + chart.notes.back().sustain + 1.8);
-                double streamEnd = (double)g_totalFrames / RATE + 0.5;
+                double streamEnd = (double)g_totalFrames.load() / RATE + 0.5;
                 if (now > std::min(lastNoteEnd, streamEnd)) {
                     g_guitarDip.store(false);
                     if (songOutroFrames == 0) {
@@ -9315,6 +7439,7 @@ int main() {
                     // Celebrate on stage with crowd cheering for ~2.6 seconds (156 frames) or skip with X
                     if (songOutroFrames >= 156 || (pressed & ORBIS_PAD_BUTTON_CROSS)) {
                         songOutroFrames = 0;
+                        ensureMenuBackdropVideoOpen(true);
                         g_appState.store(STATE_RESULTS);
                         flip();
                         continue;
@@ -9324,83 +7449,80 @@ int main() {
                 }
             }
         } else if (state == STATE_PAUSED) {
-            const int numPauseItems = 8;
-            if ((pressed & ORBIS_PAD_BUTTON_OPTIONS) || (pressed & ORBIS_PAD_BUTTON_CIRCLE)) {
+            const int stickY = g_stickYDelta.exchange(0);
+            const int stickX = g_stickXDelta.exchange(0);
+            const bool up = (pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0;
+            const bool down = (pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0;
+            const bool left = (pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_TRIANGLE)) || stickX < 0;
+            const bool right = (pressed & (ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_SQUARE)) || stickX > 0;
+            const int dx = int(right) - int(left);
+            const int dy = int(down) - int(up);
+            const bool accept = pressed & ORBIS_PAD_BUTTON_CROSS;
+            const bool back = pressed & ORBIS_PAD_BUTTON_CIRCLE;
+            auto resume = [&]() {
+                quick = false;
                 g_tail.store(g_head.load());
                 g_appState.store(STATE_PLAYING);
                 state = STATE_PLAYING;
-            } else {
-                int stickY = g_stickYDelta.exchange(0);
-                int stickX = g_stickXDelta.exchange(0);
-
-                if ((pressed & ORBIS_PAD_BUTTON_UP) || stickY < 0)   pauseCursor = (pauseCursor - 1 + numPauseItems) % numPauseItems;
-                if ((pressed & ORBIS_PAD_BUTTON_DOWN) || stickY > 0) pauseCursor = (pauseCursor + 1) % numPauseItems;
-
-                if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
-                    g_mp4Player.switchRandomBackdropFromPool();
+            };
+            if ((pressed & ORBIS_PAD_BUTTON_OPTIONS) || (back && !quick)) {
+                resume();
+            } else if (back) {
+                quick = false;
+            } else if (quick) {
+                quickCursor = menu::wrap(quickCursor + dy, 9);
+                if (dx || accept) {
+                    binding::change(stage::Screen::quick[quickCursor], dx ? dx : 1);
+                    applyTiming(g, selectedDiff);
                 }
-
-                // 2. DIFFICULTY
-                if (pauseCursor == 2 && ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0)) {
-                    int delta = ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0) ? 3 : 1;
-                    selectedDiff = (selectedDiff + delta) % 4;
-                    if (!catalog.empty()) {
-                        startSongSession(catalog[selectedSong], selectedDiff, std::max(0.0, now - 1.5), chart, g);
+            } else {
+                pauseCursor = menu::wrap(pauseCursor + dy, 9);
+                const bool adjustable = pauseCursor >= 2 && pauseCursor <= 6 &&
+                                        (pauseCursor != 5 || !chart.sections.empty());
+                if (!adjustable && (pressed & ORBIS_PAD_BUTTON_SQUARE)) {
+                    g_mp4Player.switchRandomBackdropFromPool();
+                } else if (accept && pauseCursor == 0) {
+                    resume();
+                } else if ((accept && pauseCursor == 1) || ((dx || accept) && pauseCursor == 2)) {
+                    if (selectedSong >= 0 && selectedSong < int(catalog.size())) {
+                        const bool changeDiff = pauseCursor == 2;
+                        if (changeDiff) selectedDiff = menu::wrap(selectedDiff + (dx ? dx : 1), 4);
+                        const double start = changeDiff ? std::max(0.0, now - 1.5) : 0.0;
+                        songOutroFrames = 0;
+                        pauseSectionCursor = 0;
                         cachedSectionIdx = 0;
+                        startSongSession(catalog[selectedSong], selectedDiff, start, chart, g);
+                        flip();
+                        continue;
                     }
+                } else if ((dx || accept) && pauseCursor == 3) {
+                    binding::change(menu::AllTaps, 1);
+                } else if ((dx || accept) && pauseCursor == 4) {
+                    binding::change(menu::Offset, dx, accept);
+                } else if (pauseCursor == 5 && !chart.sections.empty()) {
+                    pauseSectionCursor = menu::wrap(pauseSectionCursor + dx, int(chart.sections.size()));
+                    if (accept) {
+                        const double target = std::max(0.0, chart.sections[pauseSectionCursor].time - 1.5);
+                        g.seekTo(target);
+                        requestSeekSec(target);
+                        cachedSectionIdx = 0;
+                        songOutroFrames = 0;
+                        resume();
+                        flip();
+                        continue;
+                    }
+                } else if ((dx || accept) && pauseCursor == 6) {
+                    binding::change(menu::Bot, 1);
+                } else if (accept && pauseCursor == 7) {
+                    quick = true;
+                    quickCursor = 0;
+                } else if (accept && pauseCursor == 8) {
+                    songOutroFrames = 0;
+                    g_guitarDip.store(false);
+                    ensureMenuBackdropVideoOpen(true);
+                    g_appState.store(STATE_TRACKLIST);
                     flip();
                     continue;
-                }
-                // 3. FRET INPUT MODE TOGGLE (TAP MODE / STRUM REQUIRED)
-                if (pauseCursor == 3 && ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0)) {
-                    g_tapMode.store(!g_tapMode.load());
-                    saveUserSettings();
-                }
-                // 4. AUDIO SYNC OFFSET SLIDER (+/-250ms)
-                if (pauseCursor == 4 && ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) || stickX != 0)) {
-                    int delta = ((pressed & ORBIS_PAD_BUTTON_RIGHT) || stickX > 0) ? 5 : -5;
-                    int cur = std::clamp(g_calibMs.load() + delta, -250, 250);
-                    g_calibMs.store(cur);
-                    saveUserSettings();
-                }
-                // 5. PRACTICE SECTION
-                if (pauseCursor == 5 && !chart.sections.empty()) {
-                    int sc = (int)chart.sections.size();
-                    if ((pressed & ORBIS_PAD_BUTTON_LEFT) || stickX < 0)  pauseSectionCursor = (pauseSectionCursor - 1 + sc) % sc;
-                    if ((pressed & ORBIS_PAD_BUTTON_RIGHT) || stickX > 0) pauseSectionCursor = (pauseSectionCursor + 1) % sc;
-                    if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                        double targetSec = std::max(0.0, chart.sections[pauseSectionCursor].time - 1.5);
-                        g.seekTo(targetSec);
-                        requestSeekSec(targetSec);
-                        cachedSectionIdx = 0;
-                        g_tail.store(g_head.load());
-                        g_appState.store(STATE_PLAYING);
-                        flip();
-                        continue;
-                    }
-                }
-                // 6. BOT AUTOPLAY
-                if (pauseCursor == 6 && ((pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS)) || stickX != 0)) {
-                    g_botAutoplay.store(!g_botAutoplay.load());
-                }
-                // Action Confirm
-                if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                    if (pauseCursor == 0) {
-                        g_tail.store(g_head.load());
-                        g_appState.store(STATE_PLAYING);
-                    } else if (pauseCursor == 1) {
-                        if (!catalog.empty()) {
-                            startSongSession(catalog[selectedSong], selectedDiff, 0.0, chart, g);
-                            cachedSectionIdx = 0;
-                        }
-                    } else if (pauseCursor == 7) {
-                        showDiffModal = false;
-                        g_guitarDip.store(false);
-                        ensureMenuBackdropVideoOpen(true);
-                        g_appState.store(STATE_TRACKLIST);
-                        flip();
-                        continue;
-                    }
                 }
             }
         }
@@ -9411,13 +7533,9 @@ int main() {
         bool overstrumFlash = (now - g.lastOverstrumTime) >= 0.0 && (now - g.lastOverstrumTime) < 0.12;
         int stageVariant = overstrumFlash ? 2 : (g.spActive ? 1 : 0);
 
-        if (!g_mp4Player.updateAndBlitFullStage(now, fb, g_stageCacheFb[stageVariant],
-                                                HORIZON_Y, HIT_Y, TOP_W, BOT_W,
-                                                HUD_X, HUD_Y, HUD_W, ODO_Y, ODO_H,
-                                                (fretboardTheme == 5))) {
-            memcpy(fb, g_stageCacheFb[stageVariant], (size_t)W * H * 4);
-        }
-
+        const uint32_t* video = g_mp4Player.stageFrame(now);
+        highway::composeStage(fb, g_stageCacheFb[stageVariant], video ? video : g_stageBackdrop,
+                              W, H, g_opaqueDeck, g_cachedFade);
 
         // O(1) Cached Current Song Section Header in Bottom-Right Corner (x = 1468, y = 1012, w = 424, h = 48)
         // Leaves the entire 1920px top of the screen 100% open for centered high-definition synced lyrics!
@@ -9450,7 +7568,7 @@ int main() {
         // 2. SYNCHRONIZED MEASURE LINES & HELD GUITAR STRING GLOW
         // ====================================================================
         static HighwayFade fade;
-        fade.begin(fb);
+        fade.begin(fb, g_cachedFade);
         highway::beats(chart, now - .35 * highwayDur, now + highwayDur, [&](double bt, int bIdx) {
             double fp = highway::project(bt - now, highwayDur);
             int curW = int(highway::width(fp));
@@ -9638,7 +7756,7 @@ int main() {
                     double(w) / BOT_W, n.isStarPower || g.spActive, n.missed, n.isHopo, n.isTap);
             } else {
                 for (int l = 0; l < 5; ++l) if (n.mask & (1 << l))
-                    drawRoadGem(fb, l, p, col[l], n.isHopo, n.isTap, n.isStarPower || g.spActive, n.missed);
+                    drawRoadGem(fb, l, p, col[l], n.isHopo, n.isTap, n.isStarPower || g.spActive, n.missed, g_gemSize);
             }
         }
         fade.finish(fb);
@@ -9650,227 +7768,51 @@ int main() {
                 drawSustainActiveFlare(fb, rxCenter, (float)HIT_Y, now, g.spActive, col[l], bright[l], whammyAmt);
             }
             double flameAge = now - g.laneFlameTime[l];
-            if (flameAge >= 0.0 && flameAge <= flameDuration) {
+            if (highway::showFlame(g_hitFlames, flameAge)) {
                 drawReceptorHitFlame(fb, rxCenter, (float)HIT_Y, flameAge, g.spActive, col[l], bright[l], now, l);
             }
         }
 
         // ====================================================================
-        // 5. REDESIGNED CLONE HERO SCORE, STAR POWER & COMBO ODOMETER BOX HUD & LYRICS
-        // ====================================================================
+        // Gameplay overlays and pause menu
         if (state != STATE_PAUSED) {
-            drawCloneHeroScoreBoxHUD(fb, g, chart, now);
-            drawGameplayLyrics(fb, chart, now);
+            if (g_extra.get(menu::Hud)) drawCloneHeroScoreBoxHUD(fb, g, chart, now);
+            if (g_extra.get(menu::Lyrics)) drawGameplayLyrics(fb, chart, now);
 
-            // Post-Song Stadium Crowd Cheering Finale Banner (before transitioning to Gig Summary)
             if (songOutroFrames > 0) {
-                int bannerW = 880, bannerH = 172;
-                int bx = (W - bannerW) / 2, by = 316;
+                const int bannerW = 720, bannerH = 144;
+                const int bx = (W - bannerW) / 2, by = 316;
                 drawLiquidGlassModal(fb, bx, by, bannerW, bannerH, C(253, 224, 71), g_themeTrimPrimary);
-                bool fc = (g.notesHit > 0 && g.misses == 0 && g.overstrums == 0);
-                drawTextHDCentered(fb, W / 2, by + 26, fc ? "FULL COMBO! CROWD GOES WILD!" : "SONG COMPLETE!", C(253, 224, 71), true, bannerW - 48);
-                drawTextHDCentered(fb, W / 2, by + 92, "STADIUM OVATION  •  PREPARING GIG SUMMARY...", C(241, 245, 249), false, bannerW - 48);
-                drawTextHDCentered(fb, W / 2, by + 126, "PRESS CROSS (X) TO CONTINUE", g_themeTrimPrimary, false, bannerW - 48);
-            }
-
-            // R1 Skip Intro Prompt (When > 3.0s until next note)
-            for (size_t i = g.first; i < chart.notes.size(); i++) {
-                if (!chart.notes[i].hit && !chart.notes[i].missed && chart.notes[i].time > now) {
-                    if (chart.notes[i].time - now > 3.0) {
+                const bool fc = g.notesHit > 0 && g.isFullCombo();
+                drawTextHDCentered(fb, W / 2, by + 22, fc ? "FULL COMBO!" : "SONG COMPLETE",
+                                   C(253, 224, 71), true, bannerW - 48);
+                drawTextHDCentered(fb, W / 2, by + 90, "GREEN / X   RESULTS",
+                                   g_themeTrimPrimary, false, bannerW - 48);
+            } else {
+                for (size_t i = g.first; i < chart.notes.size(); ++i) {
+                    const auto& note = chart.notes[i];
+                    if (note.hit || note.missed || note.time <= now) continue;
+                    if (note.time - now > 3.0) {
                         drawLiquidGlassBox(fb, W / 2 - 245, 216, 490, 48, 16, C(12, 20, 38), g_themeTrimPrimary, 165, 2);
-                        drawTextHDCentered(fb, W / 2, 226, "PRESS R1 TO SKIP INTRO", g_themeTrimPrimary, false, 450);
+                        drawTextHDCentered(fb, W / 2, 226, "R1   SKIP TO NOTES", g_themeTrimPrimary, false, 450);
                     }
                     break;
                 }
             }
-        }
-
-        // ====================================================================
-        // MACOS 26/27 SPATIAL LIQUID GLASS PAUSE STUDIO (STATE_PAUSED)
-        // ====================================================================
-        if (state == STATE_PAUSED) {
-            // Spatial backdrop dim tinted with user's active theme so in-game 3D highway sits cleanly behind frosted glass
-            uint32_t dimTint = lerpCol(g_themeBgPrimary, C(3, 6, 14), 175);
-            rectAlpha(fb, 0, 0, W, H, dimTint, 224);
-
-            uint32_t themeGlassBase = lerpCol(g_themeBgSecondary, C(10, 18, 36), 115);
-            uint32_t themeCardFill  = lerpCol(g_themeBgSecondary, C(14, 24, 46), 120);
-
-            // macOS 26/27 Translucent Frosted Glass Modal (1500 x 884 centered)
-            const int pmX = 210;
-            const int pmY = 88;
-            const int pmW = 1500;
-            const int pmH = 884;
-
-            drawLiquidGlassModal(fb, pmX, pmY, pmW, pmH, g_themeTrimPrimary, g_themeTrimSecondary, themeGlassBase);
-
-            // Top Floating Session Header Glass Card (y = pmY + 20 .. pmY + 144)
-            drawLiquidGlassBox(fb, pmX + 26, pmY + 20, pmW - 52, 124, 18, themeCardFill, g_themeTrimPrimary, 215, 2);
-            rectAlpha(fb, pmX + 52, pmY + 23, pmW - 104, 2, C(255, 255, 255), 175);
-            // Pulsing Theme Accent Live Indicator Orb + Outer Halo
-            fillEllipseAA(fb, (float)(pmX + 56), (float)(pmY + 48), 11.0f, 11.0f, g_themeTrimPrimary, 80);
-            fillEllipseAA(fb, (float)(pmX + 56), (float)(pmY + 48), 6.0f, 6.0f, C(255, 255, 255), 255);
-            drawTextHD(fb, pmX + 76, pmY + 32, "STUDIO SESSION PAUSED", g_themeTrimPrimary, true, 760);
-            char pauseSongInfo[256];
-            snprintf(pauseSongInfo, sizeof(pauseSongInfo), "%s  —  %s", chart.title.c_str(), chart.artist.c_str());
-            drawTextHD(fb, pmX + 52, pmY + 76, pauseSongInfo, g_themeFontPrimary, false, 880);
-
-            // Difficulty & Background Preset Glass Capsule on Top-Right (widened to 440px)
-            const int capW = 440;
-            drawLiquidGlassBox(fb, pmX + pmW - capW - 26, pmY + 32, capW, 58, 16,
-                               lerpCol(g_themeBgPrimary, C(12, 20, 38), 135), diffCols[selectedDiff], 225, 2);
-            char diffAndBgBuf[128];
-            const char* rawBg = g_mp4Player.getActiveBackdropName();
-            char cleanBg[64];
-            snprintf(cleanBg, sizeof(cleanBg), "%s", rawBg);
-            size_t bgLen = strlen(cleanBg);
-            if (bgLen > 4 && strcmp(cleanBg + bgLen - 4, ".mp4") == 0) {
-                cleanBg[bgLen - 4] = '\0';
-            }
-            snprintf(diffAndBgBuf, sizeof(diffAndBgBuf), "%s  •  BG: %s", diffNames[selectedDiff], cleanBg);
-            drawTextHDCentered(fb, pmX + pmW - 26 - capW / 2, pmY + 47, diffAndBgBuf, diffCols[selectedDiff], false, capW - 24);
-
-            // Live Glowing Song Timeline Conduit inside Header (y = pmY + 116)
-            double totalSongDur = chart.notes.empty() ? 180.0 : std::max(10.0, chart.notes.back().time + chart.notes.back().sustain);
-            int songPct = std::clamp((int)(( std::max(0.0, now) / totalSongDur ) * 100.0), 0, 100);
-            int progX = pmX + 52, progY = pmY + 116, progW = pmW - 330, progH = 16;
-            drawLiquidGlassBox(fb, progX, progY, progW, progH, 8, C(6, 12, 24), C(64, 96, 145), 205, 1);
-            int progFill = ((progW - 6) * songPct) / 100;
-            if (progFill > 0) {
-                drawLiquidGlassBox(fb, progX + 3, progY + 3, std::max(8, progFill), progH - 6, 5, g_themeTrimPrimary, C(255, 255, 255), 245, 1);
-            }
-
-            char progTimeBuf[64];
-            snprintf(progTimeBuf, sizeof(progTimeBuf), "%s / %s (%d%%)",
-                     formatTimeMMSS(std::max(0.0, now)).c_str(),
-                     formatTimeMMSS(totalSongDur).c_str(), songPct);
-            drawTextHDRight(fb, pmX + pmW - 52, pmY + 108, progTimeBuf, g_themeTrimSecondary, false, 240);
-
-            // Left Column (pmX + 34 .. pmX + 834): 8 macOS 26/27 Liquid Glass Action Capsules with Right Value Badges
-            const char* itemLabels[8] = {
-                "RESUME PERFORMANCE",
-                "RESTART SONG FROM INTRO",
-                "DIFFICULTY LEVEL",
-                "FRET INPUT MODE",
-                "AUDIO CALIBRATION",
-                "PRACTICE SECTION",
-                "BOT AUTOPLAY",
-                "QUIT TO SETLIST BROWSER"
-            };
-
-            std::string valDiff = std::string("< ") + diffNames[selectedDiff] + " >";
-            std::string valMode = g_tapMode.load() ? "< TAP MODE (NO STRUM) >" : "< STRUM REQUIRED >";
-            char valCalib[48];
-            snprintf(valCalib, sizeof(valCalib), "< %+d ms >", g_calibMs.load());
-            std::string valSec = "< FULL SONG >";
+        } else {
+            std::string section = "No sections";
             if (!chart.sections.empty()) {
-                if (pauseSectionCursor >= (int)chart.sections.size()) pauseSectionCursor = 0;
-                const Section& s = chart.sections[pauseSectionCursor];
-                valSec = "< [" + formatTimeMMSS(s.time) + "] " + s.name + " >";
+                pauseSectionCursor = menu::wrap(pauseSectionCursor, int(chart.sections.size()));
+                const auto& s = chart.sections[pauseSectionCursor];
+                section = formatTimeMMSS(s.time) + "  " + s.name;
             }
-            std::string valBot = g_botAutoplay.load() ? "< ON >" : "< OFF >";
-
-            const char* itemBadges[8] = {
-                "PLAY",
-                "REPLAY",
-                valDiff.c_str(),
-                valMode.c_str(),
-                valCalib,
-                valSec.c_str(),
-                valBot.c_str(),
-                "EXIT"
-            };
-
-            for (int i = 0; i < 8; i++) {
-                int bx = pmX + 34;
-                int by = pmY + 158 + i * 79;
-                int bw = 800;
-                int bh = 68;
-                bool sel = (i == pauseCursor);
-                if (sel) {
-                    drawSlantedButton(fb, bx, by, bw, bh, 0.14f, C(250, 250, 252), g_themeTrimPrimary, 3);
-                    drawLiquidGlassBox(fb, bx + 14, by + 12, 10, bh - 24, 5, g_themeTrimPrimary, C(255, 255, 255), 245, 1);
-                    drawTextHD(fb, bx + 38, by + 20, itemLabels[i], C(12, 18, 30), false, 410);
-                    drawLiquidGlassBox(fb, bx + bw - 332, by + 11, 316, bh - 22, 12,
-                                       lerpCol(g_themeBgPrimary, C(10, 18, 34), 120), g_themeTrimPrimary, 235, 2);
-                    drawTextHDCentered(fb, bx + bw - 174, by + 20, itemBadges[i], g_themeTrimPrimary, false, 296);
-                } else {
-                    drawSlantedButton(fb, bx, by, bw, bh, 0.14f,
-                                      themeCardFill, lerpCol(g_themeTrimSecondary, C(64, 92, 138), 140), 2);
-                    drawTextHD(fb, bx + 34, by + 20, itemLabels[i], g_themeFontPrimary, false, 410);
-                    drawLiquidGlassBox(fb, bx + bw - 332, by + 12, 316, bh - 24, 12,
-                                       lerpCol(g_themeBgPrimary, C(6, 12, 24), 160), C(56, 82, 120), 190, 1);
-                    drawTextHDCentered(fb, bx + bw - 174, by + 20, itemBadges[i], g_themeFontSecondary, false, 296);
-                }
-            }
-
-            // Right Column (pmX + 862 .. pmX + pmW - 34): 4 Colorful Liquid Glass Live Telemetry Bento Cards
-            int statX = pmX + 862;
-            int statW = 604;
-            int totalJudged = g.notesHit + g.misses;
-            int accPct = (totalJudged > 0) ? (g.notesHit * 100) / totalJudged : 100;
-            int curStars = g.getStarRating();
-
-            char scBuf[32], streakBuf[64], accBuf[64], spBuf[64];
-            formatCommaScoreBuf(g.score, scBuf, sizeof(scBuf));
-            snprintf(streakBuf, sizeof(streakBuf), "%d STREAK  •  %dx MULTIPLIER", g.combo, g.mult());
-            snprintf(accBuf, sizeof(accBuf), "%d%%  (%d / %d NOTES HIT)", accPct, g.notesHit, totalJudged);
-            snprintf(spBuf, sizeof(spBuf), "%d / 5 STARS  •  OVERDRIVE: %d%%", curStars, (int)g.starPower);
-
-            const char* cardTitles[4] = {
-                "LIVE GIG SCORE",
-                "COMBO STREAK & MULTIPLIER",
-                "PRECISION & NOTE ACCURACY",
-                "STAR RATING & STAR POWER"
-            };
-            const char* cardValues[4] = { scBuf, streakBuf, accBuf, spBuf };
-            const uint32_t cardAccents[4] = {
-                C(253, 224, 71),
-                C(192, 132, 252),
-                (accPct >= 95) ? C(52, 211, 153) : C(250, 204, 21),
-                g_themeTrimPrimary
-            };
-
-            for (int c = 0; c < 4; c++) {
-                int cy = pmY + 158 + c * 158;
-                int ch = 142;
-                drawLiquidGlassBox(fb, statX, cy, statW, ch, 18, themeCardFill, cardAccents[c], 198, 2);
-                rectAlpha(fb, statX + 24, cy + 3, statW - 48, 2, C(255, 255, 255), 165);
-                drawLiquidGlassBox(fb, statX + 14, cy + 18, 10, ch - 36, 5, cardAccents[c], C(255, 255, 255), 245, 1);
-                drawTextHD(fb, statX + 40, cy + 18, cardTitles[c], g_themeFontSecondary, false, statW - 64);
-                drawTextHD(fb, statX + 40, cy + 56, cardValues[c], cardAccents[c], (c == 0), statW - 64);
-
-                // Card 0: Live 5-Star Mini Gold Star Emblems on the right side of Score Card
-                if (c == 0) {
-                    for (int s = 0; s < 5; s++) {
-                        int sx = statX + statW - 216 + s * 42;
-                        int sy = cy + 72;
-                        if (s < curStars) {
-                            drawGoldStarEmblemScaled(fb, sx, sy, 0.32f, 1.0, C(234, 179, 8), C(253, 224, 71), C(20, 26, 38));
-                        } else {
-                            drawGoldStarEmblemScaled(fb, sx, sy, 0.30f, 0.0, C(55, 68, 92), C(30, 41, 59), C(15, 23, 42));
-                        }
-                    }
-                } else {
-                    // Glowing progress meter bar inside cards 1, 2 & 3 (Multiplier Pips, Accuracy, Star Power)
-                    int mPct = (c == 1) ? (g.multiplierPips() * 10) : ((c == 2) ? accPct : (int)g.starPower);
-                    int mBarX = statX + 40, mBarY = cy + 108, mBarW = statW - 68, mBarH = 14;
-                    drawLiquidGlassBox(fb, mBarX, mBarY, mBarW, mBarH, 7, C(6, 12, 22), C(52, 76, 112), 205, 1);
-                    int mFill = ((mBarW - 4) * std::clamp(mPct, 0, 100)) / 100;
-                    if (mFill > 0) {
-                        drawLiquidGlassBox(fb, mBarX + 2, mBarY + 2, std::max(6, mFill), mBarH - 4, 5, cardAccents[c], C(255, 255, 255), 240, 1);
-                    }
-                }
-            }
-
-            // Bottom Pause Footer Capsule inside Liquid Glass Modal
-            drawLiquidGlassBox(fb, pmX + 26, pmY + pmH - 72, pmW - 52, 52, 16, themeGlassBase, g_themeTrimPrimary, 205, 2);
-            drawTextHDCentered(fb, W / 2, pmY + pmH - 60,
-                               "[X] CONFIRM     [LEFT/RIGHT] ADJUST     [SQUARE] SWITCH BG VIDEO     [OPTIONS] RESUME",
-                               g_themeTrimSecondary, false, pmW - 90);
+            stage::Display tune;
+            if (quick) tune = binding::display(-1);
+            ui.pause(chart.title, chart.artist, g.score, quick ? quickCursor : pauseCursor,
+                     selectedDiff, g_tapMode.load(), g_botAutoplay.load(), section,
+                     std::to_string(g_calibMs.load()) + " ms", quick ? &tune : nullptr);
         }
 
         flip();
     }
 }
-
