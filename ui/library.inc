@@ -29,10 +29,10 @@
         const Color stripe = mix(dye, buttons[(hash % 5 + 2) % 5], 100);
         box(x, y, w, w, sleeve);
         for (int j = 0; j < w; ++j) {
-            int shift = (w - j) * 3 / 8;
-            box(x + shift, y + j, w / 12, 1, dye);
-            box(x + shift + w / 10, y + j, w / 37, 1, stripe);
-            box(x + shift + w * 2 / 5, y + j, w / 5, 1, stripe);
+            float start = x + (w-j-.5f)*.375f;
+            span(start,start+w/12.f,y+j,dye);
+            span(start+w/10.f,start+w/10.f+w/37.f,y+j,stripe);
+            span(start+w*.4f,start+w*.6f,y+j,stripe);
         }
         const int cx = x + w / 2, cy = y + w / 2, r = w * 43 / 100;
         disc(cx + w / 45, cy + w / 37, r, r, night, 138);

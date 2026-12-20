@@ -16,7 +16,14 @@
                 // The gameplay cache holds premultiplied pixels, including rails and strings.
                 const Color* src = d.deck + (252+dy)*1920 + 960;
                 for (int x = 0; x < w; ++x) {
-                    fb[row+x] = highway::composite(src[(x-w/2)*5/2], fb[row+x]);
+                    // Average four texels of the premultiplied deck. Keep
+                    // alpha so a transparent skin still shows the preview.
+                    const Color* p=src+(x-w/2)*5/2;
+                    auto avg=[](Color a,Color b){
+                        return (a&b)+(((a^b)&0xfefefefeu)>>1);
+                    };
+                    Color sample=avg(avg(p[0],p[1]),avg(p[1920],p[1921]));
+                    fb[row+x] = highway::composite(sample,fb[row+x]);
                 }
             } else {
                 const int alpha = coverage(dy), span = (204 + dy*636/683)*2/5;
@@ -153,6 +160,19 @@
             break;
         }
         case menu::Audio:
+            if(id==menu::Calibrate || id==menu::Offset || id==menu::Advance){
+                label(1356,272,"SYNC TEST",Loud,text,434);
+                stat(378,menu::Offset);
+                stat(495,menu::Advance);
+                break;
+            }
+            if(id==menu::PowerVolume){
+                label(1356,272,"STAR POWER",Loud,text,434);
+                label(1356,359,"50%    READY",Body,green,434);
+                label(1356,428,"100%    FULL",Body,gold,434);
+                level(542,"Cue volume",d.value[id],d.raw[id],100,blue);
+                break;
+            }
             label(1356,266,"MISS SOUND",Small,secondary,434);
             label(1356,307,d.wav ? "Custom WAV" : "Built-in guitar",Body,text,434);
             level(378,"Miss volume",d.value[menu::Volume],d.raw[menu::Volume],100,accent);
@@ -182,7 +202,7 @@
         if (waiting) foot({{5,"Cancel"}},"Waiting for input");
         else if (!cur.inside) foot({{6,"Move"},{0,"Select"},{1,"Back"}});
         else if (menu::adjustable(id)) {
-            const bool preview = id == menu::Crowd || id == menu::Volume;
+            const bool preview = id == menu::Crowd || id == menu::Volume || id == menu::PowerVolume;
             const bool cycle = menu::spec[id].cycle || menu::spec[id].high-menu::spec[id].low == 1;
             foot({{6,"Move"},{0,preview ? "Preview" : "Next"},{1,"Back"},
                   {2,cycle ? "Previous" : "Decrease"},{3,cycle ? "Next" : "Increase"},{4,"Reset"}});

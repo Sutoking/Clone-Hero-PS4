@@ -5,6 +5,8 @@
 #include "../stb_image.h"
 #include "../font_hd.h"
 #include "../ui/screens.h"
+#include "../ui/lyrics.h"
+#include "../frame_times.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -30,6 +32,12 @@ static Display sampleDisplay() {
     set(menu::FollowGrace, "Auto 45 ms", -1);
     set(menu::AllTaps, "Off");
     set(menu::Bot, "Off");
+    set(menu::SoloGrace, "+35 ms", 35);
+    set(menu::Advance, "+26 ms", 26);
+    set(menu::PowerVolume, "55%", 55);
+    set(menu::Calibrate, "Start");
+    set(menu::FrameMeter, "Off");
+    set(menu::StageVideo, "On", 1);
 
     set(menu::Speed, "110%", 110);
     set(menu::Size, "100%", 100);
@@ -154,6 +162,71 @@ int main(int argc, char** argv) {
             std::exit(1);
         }
     };
+
+    // A white backdrop and light custom font used to erase the pause screen.
+    for(Color tint:{gold,coral,blue,0xffffffffu,0xff000000u,0xffcc4056u}){
+        ui.setPalette(tint,0xffffffffu,0xffffffffu,0xff202020u);
+        assert(ratio(ui.accent,contrast(ui.accent))>=4.5f);
+        assert(ratio(ui.accent,night)>=4.5f && ratio(ui.secondary,ui.panel)>=4.5f);
+        Display quick=sampleDisplay();
+        for(const auto* opt:{static_cast<Display*>(nullptr),&quick}){
+            ui.box(0,0,width,height,0xffffffffu);
+            ui.pause("Test","Artist",400,0,2,false,false,"Verse","0 ms",opt);
+            assert(fb[402*width+95]==night);
+            assert(fb[66*width+60]==ui.panel);
+            int bright=0;
+            for(int y=375;y<420;++y)for(int x=110;x<355;++x)
+                if(light(fb[y*width+x])>211)++bright;
+            assert(bright>30);
+        }
+    }
+    ui=Screen(fb);
+    ui.box(0,0,width,height,night);
+    ui.slash(150,100,50,70,gold);
+    ui.disc(400,300,40,40,blue);
+    assert(fb[100*width+161]!=night && fb[100*width+161]!=gold);
+    assert(fb[300*width+440]!=night && fb[300*width+440]!=blue);
+    puts("PASS   pause and quick settings on white, theme contrast and partial coverage at edges");
+    syncgame::Trial sync;
+    for(int t:{-1,4500,13900,18000,27000})ui.sync(sync,t,0,0);
+    for(int r=0;r<2;r++)for(int j=0;j<12;j++)
+        sync.strum(syncgame::start[r]+(j+4)*700+30);
+    assert(sync.valid());
+    ui.sync(sync,27000,0,0);
+    save("sync");
+    charge::Indicator indicator;
+    assert(!indicator.update(49.99,false,0));
+    assert(indicator.update(50,false,1)==charge::Ready);
+    assert(!indicator.update(99.99,false,2));
+    ui.power(75,indicator,2);
+    assert(indicator.update(100,false,3)==charge::Full);
+    assert(!indicator.update(100,false,4));
+    ui.power(100,indicator,4);
+    assert(!indicator.update(99,true,5)&&indicator.state==charge::Active);
+    assert(!indicator.update(100,true,6));
+    assert(!indicator.update(0,false,7));
+    assert(indicator.update(50,false,8)==charge::Ready);
+    puts("PASS   calibration screens, ready, full, no repeated threshold cues, activation and recharge");
+    static stage::Lyrics lyrics;
+    Chart chart;
+    chart.lyrics={{4,6,"One two",{{4,"One"},{5,"two"}}},{10,11,"Second",{}}};
+    lyrics.prepare(chart);
+    assert(lyrics.index(chart,0)==-1 && lyrics.index(chart,2)==0);
+    assert(lyrics.index(chart,7)==-1 && lyrics.index(chart,8)==1);
+    lyrics.draw(fb,chart,4.25);
+    auto before=std::vector<Color>(fb,fb+width*118);
+    lyrics.draw(fb,chart,5.25);
+    assert(!std::equal(before.begin(),before.end(),fb));
+    assert(lyrics.current==0);
+    lyrics.draw(fb,chart,10.25);assert(lyrics.current==1);
+    lyrics.draw(fb,chart,4.25);assert(lyrics.current==0);
+    lyrics.prepare(chart);assert(lyrics.current==-1);
+    FrameTimes meter;
+    meter.sample(1);
+    for(int n=1;n<=60;++n)meter.sample(n*16667+1);
+    assert(meter.lastPeak==16667 && !meter.longFrames);
+    meter.sample(1033354);assert(meter.longFrames==1);
+    puts("PASS   lyric timing, cache invalidation and seek, frame timing and slow-frame counter");
 
     ui.home(0, false, "Riffmaster   /   USB", 128);
     save("home");

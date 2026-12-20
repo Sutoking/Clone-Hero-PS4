@@ -1,16 +1,40 @@
-# Clone Hero PS4 • Riffmaster R6
+# Clone Hero PS4 • Riffmaster R7
 
-R6 gives the PlayStation PDP Riffmaster a new Home screen, a Quickplay browser and seven groups of settings. You can pause a song, change how it looks, sounds or judges hits, then pick up where you left off. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4). Console audio levels, frame pacing and latency still need a hardware playthrough.
+R7 adds a two-round calibration game, separate solo-fret input, a teachable tilt trigger and clearer Star Power cues. Pause and Quick Settings now use an opaque dark panel across themes. The renderer smooths menu edges and preloads fret graphics. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4). Console audio levels, frame pacing and input still need a hardware playthrough.
 
-## Install alongside R5
+## Install alongside R6
 
 1. Set the guitar's switch beside the charging port to **PS4**, insert its USB receiver and press the PS button. Check that the guitar controls the dashboard.
-2. Install `CloneHero-Riffmaster-1.63-R6.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R6**. Its title ID is `RIFM01635`. If prompted to replace an older release, cancel and check the filename.
+2. Install `CloneHero-Riffmaster-1.63-R7.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R7**. Its title ID is `RIFM01636`. If prompted to replace an older release, cancel and check the filename.
 3. On **Home**, press **Options** to open **Input Test**. A DualShock 4 works too. Set the controller down so its buttons don't affect the readings.
 4. Press each fret on both rows. Check that G, R, Y, B and O light up. Hold green and orange together, then strum once down and once up. Both counters should increase by one. Release everything and check that no fret stays lit.
 5. Press **Options** again. Open **Quickplay** with green, choose a song and difficulty, then press green to start.
 
-R5 (`RIFM01634`) can stay installed. R6 imports R5 settings and play statistics on first use, then saves its own changes to `/data/GH/riff6_settings.ini` and `/data/GH/riff6_stats.ini`. It leaves R5's save files alone. Both releases use the same songs and backgrounds, so deleting a song folder affects both.
+R6 (`RIFM01635`) can stay installed. R7 looks for its own settings and statistics first, then imports R6 or an older save if needed. Changes go to `/data/GH/riff7_settings.ini` and `/data/GH/riff7_stats.ini`. Song and background folders remain shared. Deleting a song affects both versions.
+
+## First run
+
+### Calibrate the setup
+
+Open **Settings → Audio → Calibration**. Use the same controller, speakers, display and TV mode you plan to play with. Press green to start. Strum along to 16 clicks. Then strum when the two moving markers meet in the silent round. The first four beats in each round are practice. The whole test takes about 27 seconds.
+
+Green applies both results, blue retries and red discards them. The test uses the song mixer clock and timestamps inputs on the polling thread. It measures effective playing offsets, including how you anticipate a beat. It cannot isolate the physical latency of an individual device. A new run measures from the unadjusted clock, so repeating the test does not add offsets together.
+
+- **Audio offset** shifts the judgement clock and highway together. A positive value moves them later.
+- **Video lead** advances the highway picture independently. Leave the audio offset alone when adjusting just the picture.
+- The review shows median offsets and typical spread (median absolute deviation). Each round needs at least eight consistent strums, including three in each half. The game rejects excessive variation, drift or offsets outside ±250 ms. Your old settings remain in place until you accept both.
+
+### Teach tilt and check the two rows
+
+On Home, press **Options**. Check that the raw tilt number changes as you lift the neck. Press **P1** (default R3) in your usual playing position, then press it again with the neck raised. Lower it until the display says **ARMED**. Each lift should increment **Lifts** just once. If the reading stays flat, switch input sources with left or right and check **USB**. Keep a DualShock available in case the receiver cannot be claimed. If no source supplies tilt, use the assigned Star Power button.
+
+Hold green on the main row. Press and release solo green twice. On paths that report both rows you should see the solo indicator blink twice while the main one stays lit. **Settings → Gameplay → Solo assist** defaults to 35 ms of extra grace. A fresh solo press can play a matching gem without a strum. Repeated presses can count even when the other row is held. Holding one button by itself cannot collect repeated gems. Choose Off for regular chart rules. A device sending just one combined button mask cannot convey simultaneous presses on both rows.
+
+### Read Star Power and check frame times
+
+Ready appears at 50% with two rising tones. Full appears at 100% in gold with three tones. The message under the receptors stays visible until the state changes. Active uses blue during drain. **Settings → Audio → Star Power volume** adjusts these cues independently. Press green to alternate previews.
+
+**Settings → Appearance → Frame timing** displays the previous second's average and longest frame interval, plus a running count of intervals over 22 ms. Pauses are excluded. **Settings → Videos → Stage video → Off** skips video decoding and combines the highway and background once at song load. The setting takes effect on the next song or restart. Compare the same section with video on and off.
 
 ## Get around with the guitar
 
@@ -35,12 +59,12 @@ R5 (`RIFM01634`) can stay installed. R6 imports R5 settings and play statistics 
 
 | Group | What you can change |
 | --- | --- |
-| Gameplay | Default difficulty, timing preset, hit window (±40 to ±150 ms), fret and HOPO grace (0–100 ms each), All-Taps and Autoplay (bot play). Choosing a timing preset resets all three timing overrides. |
+| Gameplay | Default difficulty, timing preset, hit window (±40 to ±150 ms), fret and HOPO grace (0–100 ms each), Solo assist, All-Taps and Autoplay (bot play). Choosing a timing preset resets all three timing overrides. |
 | Highway | Note speed (75–150%), gem size (80–120%), fade-in distance (0–150 px), surface opacity, hit flames, skins and shuffle. |
-| Audio | Calibration offset, miss feedback, miss FX and crowd volumes, cooldown, pitch variation, level variation and guitar dip. Press green on either volume row to preview it. |
-| Controller | Input Test, saved input source, tilt threshold (Off or 140–250), whammy gain (50–150%), whammy dead zone (0–50%) and button remapping. |
-| Appearance | Theme colours, HUD, lyrics and menu motion. |
-| Videos | Backdrop, video pool, selection, playback priority, viewer, rescan and Home poster. |
+| Audio | Calibration, audio offset, video lead, miss feedback, miss FX, Star Power and crowd volumes, cooldown, pitch variation, level variation and guitar dip. Press green on a volume row to preview it. |
+| Controller | Input Test, saved input source, tilt threshold (Off or 20–250), whammy gain (50–150%), whammy dead zone (0–50%) and button remapping. |
+| Appearance | Theme colours, HUD, lyrics, menu motion and frame timing. |
+| Videos | Stage video, menu backdrop, video pool, selection, playback priority, viewer, rescan and Home poster. |
 | Library | Setlist or four-column album grid, sort order, song rescan and player guide. |
 
 ## Miss feedback and crowd audio
@@ -102,11 +126,11 @@ The readers preserve authored lower difficulties. The five-fret path reads natur
 
 ## If the guitar stays silent
 
-In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R6 saves your input source for the next launch. The DualShock remains available in every mode.
+In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R7 saves your input source for the next launch. The DualShock remains available in every mode.
 
 | Method | What it tries |
 | --- | --- |
-| AUTO | Standard and special PS4 ports for signed-in users. Tries the USB receiver if no guitar class is reported and no special-port activity is detected. |
+| AUTO | Standard and special PS4 ports for signed-in users. Tries USB if native guitar reports are unavailable. Digital Pad buttons continue working during the probe. |
 | PAD | Native standard and special ports only. |
 | PAD + ID | Opens the special port with the Riffmaster PS4 vendor and product IDs. |
 | USB | Closes the special ports and requests direct input from the PS4 receiver. Standard controllers remain enabled. |
@@ -128,15 +152,15 @@ If one works, exit the test with Options and play using that method. If all fail
 | Whammy | Sustained star power notes when analog data is available |
 | Options | Input Test on Home or Settings, pause in play |
 
-Under **Settings → Controller**, press green on a fret binding, then press the desired button. Assigning a button already used by another fret swaps the two bindings. Options cancels. Tilt requires the guitar Star Power shortcut. Lower the neck after changing its threshold. If the whammy bar registers at rest, raise its dead zone before adjusting gain. Input Test shows the raw signal.
+Under **Settings → Controller**, press green on a fret binding, then press the desired button. Assigning a button already used by another fret swaps the two bindings. Options cancels. Tilt works independently of your button shortcut. Lower the neck after changing its threshold. If the whammy bar registers at rest, raise its dead zone before adjusting gain. Input Test shows the raw signal.
 
-The normal and solo rows feed the same five lanes. Class-specific data supplies extra fret bits, tilt and whammy when the system provides it. A native port with only standard button aliases may provide digital controls alone. The direct USB path reads report 1 on interface 3, endpoint `0x81` for `0e6f:024a` only. It does not reset devices or use headset interfaces. Xbox and PS5-mode receivers are outside this build's target.
+The normal and solo rows have independent press edges on supported reports and share five chart lanes. Class-specific data supplies extra fret bits, tilt and whammy when the system provides it. A native port with only standard button aliases may provide digital controls alone. The direct USB path reads report 1 on interface 3, endpoint `0x81` for `0e6f:024a` only. It does not reset devices or use headset interfaces. Xbox and PS5-mode receivers are outside this build's target.
 
 The input worker polls independently of the 512-sample audio buffer. Separate USB transfers have bounded timeouts. The existing scoring engine receives the held chord at the strum edge. A lost device releases held buttons, and the port list refreshes every second.
 
 ## Building with recorded misses
 
-The R5 recordings work unchanged in R6. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
+The R5 recordings work unchanged in R7. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
 
 After setting up the toolchain below, run the build with the folder's absolute path.
 
@@ -157,6 +181,7 @@ The checked-in masks are ready to build. To regenerate them with Python 3 and Pi
 The upstream 1.63 tag points to a tree whose build version is 1.22. This branch imports the separate [1.63 release source archive](https://github.com/rieuxmin/Clone-Hero-PS4/releases/tag/1.63) before the Riffmaster changes.
 
 - Source archive SHA-256 `dbe165cad12f55816b613c25e73bf42c0052a0b155248c7dcf876189e4840059`
+- R7 test PKG with local WAVs, SHA-256 `38a00205c8819a7c43a347b2754fe85d134fa4e4509c886c1267b80e7b214d49` (9,961,472 bytes).
 - R6 test PKG with local WAVs, SHA-256 `c1b2f9588a19638861a0672499c589f8b77bd25fe0451339a97c7dcb2cbcfa14` (9,830,400 bytes).
 - R5 test PKG with local WAVs, SHA-256 `586f830920afb955a36de6f71624f8e01848535c178feec48e09620c17554b14` (8,585,216 bytes). Different recordings change this hash.
 - R4 test PKG SHA-256 `079622a0d078b50a9b0f1a279b0f7d035d8bbb311121f9c14867da60a8e4d9b5` (7,929,856 bytes).
@@ -171,16 +196,17 @@ export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 ./build_pkg.sh
 ./tests/run.sh
-"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R6.pkg
+"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R7.pkg
 ```
 
 Run the host tests after building so the downloaded `dr_wav.h` is present. They use OpenOrbis types and simulated device calls.
 
+- **Calibration and feedback** cover signed offsets, duplicate and missed beats, drift, playback alignment, mute, ready and full transitions, and independent solo edges.
 - **Input** covers all 1,024 two-row fret combinations, strum directions, tilt, invalid reports, multiple users, reconnects, native and USB input, timeouts and a busy USB interface.
 - **Gameplay and display** cover timing boundaries, chords, HOPOs, taps, chart and MIDI parsing, section jumps, timing statistics, highway motion at all 64 difficulty/speed combinations, menu options and screen rendering.
 - **Audio** covers all 15 cooldowns, mixed and separate tracks, gain and headroom, stereo channels, clip lengths, incompatible WAVs, whole-bank fallback, pitch and level ranges, crowd volume and guitar dip.
 
-The R5 test package passed 29 package checks. All 31 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
+The R7 test package passed 29 package checks. All 35 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
 
 ### Input references
 

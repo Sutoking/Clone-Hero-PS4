@@ -15,7 +15,7 @@ if [[ -f dr_wav.h ]]; then
 else
     echo 'SKIP   stereo WAV tests require dr_wav.h from the PS4 build'
 fi
-for suite in menu audio_options highway_options screens; do
+for suite in calibration menu audio_options highway_options screens; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra "tests/$suite.cpp" -o "build/$suite-tests"
     "build/$suite-tests"
 done

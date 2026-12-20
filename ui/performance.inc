@@ -5,17 +5,19 @@
 
     void pause(const string& song, const string& artist, int score, int cursor,
                int diff, bool taps, bool bot, const string& section,
-               const string& offset, const Display* tune = nullptr) const {
-        box(0, 0, 1920, 1080, night, 143);
-        box(0, 0, 915, 944, ink);
+               const string& offset, const Display* tune = nullptr, bool video = true) const {
+        // An opaque surface independent of font colours and the paused frame.
+        box(915, 0, 1005, 944, night, 143);
+        box(0, 0, 915, 944, night);
+        box(0, 0, 911, 282, panel);
         box(911, 0, 4, 944, accent);
-        label(92, 95, tune ? "QUICK SETTINGS" : "PAUSED", Title, text, 495);
+        label(92, 95, tune ? "QUICK SETTINGS" : "PAUSED", tune ? Label : Title, text, 495);
         right(792, 95, comma(score), Body, accent, 197);
         label(94, 191, song, Loud, text, 700);
         label(94, 246, artist, Body, secondary, 700);
         box(92, 282, 700, 2, line);
         const char* rows[] = {"Resume", "Restart song", "Difficulty", "All-taps",
-                              "Calibration", "Practice section", "Autoplay",
+                              "Audio offset", "Practice section", "Autoplay",
                               "Quick settings", "Quit to Quickplay"};
         const string values[] = {"", "", difficulty[diff], taps ? "On" : "Off",
                                  offset, section, bot ? "On" : "Off", "", ""};
@@ -31,13 +33,15 @@
         if (tune) {
             foot({{6,"Move"},{0,"Change"},{1,"Back"},{2,"Previous"},{3,"Next"},{5,"Resume"}});
         } else if (cursor == 5 && section == "No sections") {
-            foot({{6,"Move"},{1,"Resume"},{3,"Next video"},{5,"Resume"}});
+            if(video)foot({{6,"Move"},{1,"Resume"},{3,"Next video"},{5,"Resume"}});
+            else foot({{6,"Move"},{1,"Resume"},{5,"Resume"}});
         } else if (cursor >= 2 && cursor <= 6) {
             const char* action = cursor == 4 ? "Reset" : cursor == 5 ? "Jump" :
                                  cursor == 2 ? "Change" : "Toggle";
             foot({{6,"Move"},{0,action},{1,"Resume"},{2,"Previous"},{3,"Next"},{5,"Resume"}});
         } else {
-            foot({{6,"Move"},{0,"Select"},{1,"Resume"},{3,"Next video"},{5,"Resume"}});
+            if(video)foot({{6,"Move"},{0,"Select"},{1,"Resume"},{3,"Next video"},{5,"Resume"}});
+            else foot({{6,"Move"},{0,"Select"},{1,"Resume"},{5,"Resume"}});
         }
     }
 
@@ -53,9 +57,9 @@
         label(140, 445, "SCORE", Loud, secondary, 750);
         label(132, 549, comma(r.score), Hero, text, 778);
         box(140, 640, 760, 2, line);
-        for (int i = 0; i < 5; ++i)
-            slash(149 + i * 84, 683, 72, 35, i < r.stars ? gold : line);
-        right(898, 701, to_string(r.stars) + " / 5 STARS", Label, gold, 300);
+        for (int i = 0; i < 7; ++i)
+            slash(149 + i * 70, 683, 58, 35, i < r.stars ? gold : line);
+        right(898, 701, to_string(r.stars) + " / 7 STARS", Label, gold, 300);
 
         const int judged = r.hits + r.misses;
         const string metrics[] = {

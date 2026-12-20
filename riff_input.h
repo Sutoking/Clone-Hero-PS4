@@ -87,14 +87,20 @@ inline State guitarData(Port& port, const OrbisPadData& pd) {
     s.buttons = pd.buttons & ~uint32_t(ORBIS_PAD_BUTTON_L3);
     // Some special ports leave all analog fields zero at rest.
     if (pd.leftStick.x || pd.leftStick.y) { s.x = pd.leftStick.x; s.y = pd.leftStick.y; }
-    if (port.device == ORBIS_PAD_DEVICE_CLASS_GUITAR) {
+    if (port.special() || port.device == ORBIS_PAD_DEVICE_CLASS_GUITAR) {
         ClassReport c{};
         port.parse = parseClass(port.handle, &pd, &c);
         if (port.parse == 0 && c.valid && c.device == ORBIS_PAD_DEVICE_CLASS_GUITAR) {
-            s.buttons |= fretButtons(c.normal | c.solo);
+            s.normal = c.normal & 31;
+            s.solo = c.solo & 31;
+            s.buttons |= fretButtons(s.normal | s.solo);
+            s.tiltSource = PadTilt;
             s.whammy = c.whammy; s.tilt = c.tilt;
         }
     }
+    // L3 doubles as the solo modifier on a guitar exposing only button aliases.
+    if (!(s.normal | s.solo) && (pd.buttons & ORBIS_PAD_BUTTON_L3))
+        s.solo = lanes(s.buttons, frets);
     return s;
 }
 
@@ -106,7 +112,8 @@ struct Snapshot {
     uint32_t last = 0, up = 0, down = 0;
     int padInit = 0, list = 0, worker = 0;
     int standard = 0, special = 0, guitars = 0;
-    bool usingUsb = false;
+    bool usingUsb = false, tiltArmed = false;
+    unsigned tiltFires = 0;
 };
 struct Input {
     std::atomic<int> mode{Auto};
@@ -238,6 +245,7 @@ struct Input {
         pthread_mutex_unlock(&lock);
         isGuitar = false;
         bool havePad = false, interceptedNow = false;
+        State native{};
         for (Port& p : live.ports) {
             if (p.handle < 0) continue;
             OrbisPadData pd{};
@@ -251,11 +259,16 @@ struct Input {
                 if (p.device == ORBIS_PAD_DEVICE_CLASS_GUITAR) ++live.guitars;
                 if (m == Usb) continue;
                 State g = guitarData(p, pd);
-                if (g.buttons || g.whammy) lastGuitar = now;
-                s.buttons |= g.buttons;
-                if (s.whammy < g.whammy) s.whammy = g.whammy;
-                if (s.tilt < g.tilt) s.tilt = g.tilt;
-                s.x = g.x; s.y = g.y;
+                if (g.tiltSource != NoTilt) lastGuitar = now;
+                native.buttons |= g.buttons;
+                native.normal |= g.normal;
+                native.solo |= g.solo;
+                native.whammy = std::max(native.whammy, g.whammy);
+                if (g.tiltSource != NoTilt) {
+                    native.tiltSource = g.tiltSource;
+                    native.tilt = std::max(native.tilt, g.tilt);
+                }
+                native.x = g.x; native.y = g.y;
                 isGuitar = true;
             } else {
                 s.buttons |= pd.buttons;
@@ -264,21 +277,24 @@ struct Input {
             }
         }
         // Give the OS first chance. Never double-count a report from both drivers.
-        bool tryUsb = m == Usb || (m == Auto && !live.guitars && now - started > 2000000 &&
+        bool tryUsb = m == Usb || (m == Auto && native.tiltSource == NoTilt && now - started > 2000000 &&
                                    (!lastGuitar || now - lastGuitar > 5000000));
         wantUsb.store(tryUsb);
         live.usingUsb = tryUsb && !interceptedNow && live.usb.status == Live;
-        if (live.usingUsb) {
-            const auto& g = live.usb.state;
-            s.buttons |= g.buttons;
-            s.whammy = g.whammy; s.tilt = g.tilt;
-            s.x = g.x; s.y = g.y; isGuitar = true;
-        }
+        // Keep digital Pad working during a USB probe. Once live use one
+        // guitar report path, plus buttons from a separate standard pad.
+        const auto padButtons = s.buttons;
+        s = live.usingUsb ? live.usb.state : native;
+        s.buttons |= padButtons;
+        isGuitar |= live.usingUsb;
         live.merged = s;
         if (s.buttons) live.last = s.buttons;
         return s;
     }
-    void show(uint32_t pressed) {
+    void show(const Edges::Event& e, bool armed) {
+        const uint32_t pressed = e.pressed;
+        live.tiltArmed = armed;
+        if (e.tilted) ++live.tiltFires;
         if (pressed & ORBIS_PAD_BUTTON_UP) ++live.up;
         if (pressed & ORBIS_PAD_BUTTON_DOWN) ++live.down;
         pthread_mutex_lock(&lock);

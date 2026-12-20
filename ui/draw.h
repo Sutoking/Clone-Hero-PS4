@@ -22,7 +22,21 @@ inline Color mix(Color a,Color b,unsigned t){
     return 0xff000000|((rb|g)>>8);
 }
 inline int light(Color c){return (54*((c>>16)&255)+183*((c>>8)&255)+19*(c&255))>>8;}
-inline Color contrast(Color c){return light(c)>145?night:text;}
+inline float luminance(Color c){
+    auto linear=[](unsigned v){
+        float n=(v&255)/255.f;
+        return n<=.04045f?n/12.92f:std::pow((n+.055f)/1.055f,2.4f);
+    };
+    return .2126f*linear(c>>16)+.7152f*linear(c>>8)+.0722f*linear(c);
+}
+inline float ratio(Color a,Color b){
+    float x=luminance(a),y=luminance(b);
+    return (std::max(x,y)+.05f)/(std::min(x,y)+.05f);
+}
+inline Color contrast(Color c){
+    if(ratio(c,night)>=4.5f)return night;
+    return luminance(c)>.179f?0xff000000u:0xffffffffu;
+}
 struct Glyph {const unsigned char* data;int w,h,x,y,step;};
 struct Assets {
     std::vector<Color> poster;
@@ -36,8 +50,16 @@ struct Assets {
         if(rgb && w>0 && h>0){
             poster.resize(width*height);
             for(int y=0;y<height;y++)for(int x=0;x<width;x++){
-                auto* px=rgb+3*((y*h/height)*w+x*w/width);
-                poster[y*width+x]=0xff000000u|(px[0]<<16)|(px[1]<<8)|px[2];
+                // Scale once at load, sampling pixel centres instead of repeating columns.
+                const float u=std::max(0.f,(x+.5f)*w/width-.5f),v=std::max(0.f,(y+.5f)*h/height-.5f);
+                int l=int(u),r=std::min(l+1,w-1),t=int(v),b=std::min(t+1,h-1);
+                auto sample=[&](int i,int j){
+                    auto* px=rgb+3*(j*w+i);
+                    return 0xff000000u|(px[0]<<16)|(px[1]<<8)|px[2];
+                };
+                unsigned a=unsigned((u-l)*256);
+                poster[y*width+x]=mix(mix(sample(l,t),sample(r,t),a),mix(sample(l,b),sample(r,b),a),
+                                      unsigned((v-t)*256));
             }
         }
         stbi_image_free(rgb);
@@ -88,6 +110,16 @@ struct Canvas {
     Color* fb;
     Color accent=gold,panel=0xff141d2c,ink=text,secondary=soft;
     int frame=0;
+    void setPalette(Color trim,Color bg,Color primary,Color sub){
+        panel=mix(0xff141d2c,bg,42);
+        auto readable=[&](Color c,Color fallback){
+            if(ratio(c,panel)<4.5f || ratio(c,0xff303742)<4.5f)return fallback;
+            return c;
+        };
+        accent=readable(trim,gold);
+        ink=readable(primary,text);
+        secondary=readable(sub,soft);
+    }
     void box(int x,int y,int w,int h,Color c,int alpha=256)const{
         int x1=std::min(width,x+w),y1=std::min(height,y+h);
         x=std::max(0,x);
@@ -98,18 +130,49 @@ struct Canvas {
             else for(int i=x;i<x1;i++)p[i]=mix(p[i],c,alpha);
         }
     }
+    // Only the two boundary pixels need coverage blending. The interior
+    // stays on the fast opaque fill path for long selection bars.
+    void span(float l,float r,int y,Color c,int a=256)const{
+        if(r<=l || unsigned(y)>=height || a<=0)return;
+        int first=int(std::floor(l)),last=int(std::floor(r));
+        if(first==last){box(first,y,1,1,c,int((r-l)*a+.5f));return;}
+        box(first,y,1,1,c,int((first+1-l)*a+.5f));
+        box(first+1,y,last-first-1,1,c,a);
+        box(last,y,1,1,c,int((r-last)*a+.5f));
+    }
     void slash(int x,int y,int w,int h,Color c,int slope=12)const{
-        for(int j=0;j<h;++j)box(x+(h-j)*slope/h,y+j,w,1,c);
+        for(int j=0;j<h;++j){
+            float left=x+(h-j-.5f)*slope/h;
+            span(left,left+w,y+j,c);
+        }
     }
     void disc(int x,int y,int rx,int ry,Color c,int a=256)const{
-        if(ry<=0)return;
+        if(rx<=0||ry<=0)return;
         for(int j=-ry;j<=ry;j++){
-            int dx=int(std::sqrt(float(ry*ry-j*j))*rx/ry+.5f);
-            box(x-dx,y+j,dx*2+1,1,c,a);
+            float dy=std::abs(j)/float(ry);
+            float dx=rx*std::sqrt(1.f-dy*dy);
+            // At a shallow tangent, horizontal coverage alone misses the cap.
+            if(std::abs(j)*4>=ry*3){
+                float edge=std::max(.0f,(std::abs(j)-.5f)/ry);
+                int bound=int(rx*std::sqrt(1.f-edge*edge)+.5f);
+                float full=std::min(1.f,(std::abs(j)+.5f)/ry);
+                int inner=std::min(bound,int(rx*std::sqrt(1.f-full*full)));
+                if(inner>0)box(x-inner,y+j,inner*2+1,1,c,a);
+                for(int i=(inner>0?inner+1:0);i<=bound;++i){
+                    float u=std::min(1.f,i/float(rx));
+                    float coverage=std::clamp(ry*std::sqrt(1-u*u)-std::abs(j)+.5f,0.f,1.f);
+                    int alpha=int(a*coverage+.5f);
+                    box(x+i,y+j,1,1,c,alpha);
+                    if(i)box(x-i,y+j,1,1,c,alpha);
+                }
+            }else span(x+.5f-dx,x+.5f+dx,y+j,c,a);
         }
     }
     void arrow(int x,int y,Color c,int d=1)const{
-        for(int j=-11;j<=11;j++)box(x-std::abs(j)*d,y+j,6,1,c);
+        for(int j=-11;j<=11;j++){
+            float start=x-std::abs(j)*d-.5f;
+            span(start,start+6,y+j,c,std::abs(j)==11?128:256);
+        }
     }
     void label(int x,int mid,const string& str,Face face,Color color,int limit=1800,int align=0)const{
         int len=measure(str,face);
@@ -172,9 +235,9 @@ struct Canvas {
         if(button<5){
             disc(x+16,1001,17,17,buttons[button]);
             int cx=x+16;
-            if(button==0)for(int j=-7;j<=7;++j){box(cx+j-2,1000+j,4,3,night);box(cx-j-2,1000+j,4,3,night);}
+            if(button==0)for(int j=-7;j<=7;++j){span(cx+j-2.5f,cx+j+3.5f,1001+j,night);span(cx-j-2.5f,cx-j+3.5f,1001+j,night);}
             if(button==1){disc(cx,1001,10,10,night);disc(cx,1001,6,6,buttons[button]);}
-            if(button==2){for(int j=0;j<16;++j){box(cx-j/2-2,991+j,4,2,night);box(cx+j/2-1,991+j,4,2,night);}box(cx-9,1005,19,3,night);}
+            if(button==2){for(int j=0;j<16;++j){span(cx-j*.55f-1.5f,cx-j*.55f+2,991+j,night);span(cx+j*.55f-1,cx+j*.55f+2.5f,991+j,night);}box(cx-9,1005,19,3,night);}
             if(button==3){box(cx-8,993,17,17,night);box(cx-5,996,11,11,buttons[button]);}
             if(button==4)center(cx,1001,"L1",Small,night);
             x+=46;

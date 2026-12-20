@@ -112,7 +112,8 @@ struct Game {
     // Timing is independent of both calibration and visual scroll speed.
     struct Pending { int index = -1; double until = 0, stroke = 0; bool allTaps = false; } pending;
     double fretGrace = .032, followGrace = .045, coveredUntil = -10;
-    int previousHeld = 0;
+    int previousHeld = 0, normalHeld = 0, soloHeld = 0;
+    double soloGrace = .035, lastSolo = -10;
     bool articulated = false;
     static double windowFor(int diff, int profile) {
         constexpr int base[] = {85,78,74,70};
@@ -122,7 +123,8 @@ struct Game {
     void clearInput() {
         pending = {};
         coveredUntil = -10;
-        previousHeld = 0;
+        previousHeld = normalHeld = soloHeld = 0;
+        lastSolo = -10;
         articulated = false;
     }
     double hitWindow = 0.070;
@@ -396,6 +398,13 @@ struct Game {
 
     // Settle a strum against the original target only. A second physical
     // stroke is a new event, never another attempt at the same buffered hit.
+    bool strumMatches(int mask, int held) const {
+        if (matchesFrets(mask, held, 0, false, difficulty)) return true;
+        if (!soloGrace || !soloHeld || !normalHeld || (mask & 32)) return false;
+        return matchesFrets(mask, soloHeld, 0, false, difficulty) ||
+               matchesFrets(mask, normalHeld, 0, false, difficulty);
+    }
+
     bool settle(double t, int held, bool newStroke) {
         if (pending.index < 0) return false;
         const int idx = pending.index;
@@ -406,17 +415,24 @@ struct Game {
             overstrum(std::min(t, expired));
             return false;
         }
-        if (matchesFrets(n.mask, held, 0, false, difficulty)) {
+        if (strumMatches(n.mask, held)) {
             timing.record(n, pending.stroke, pending.allTaps);
             registerHit(n, idx, t);
         }
         return true;
     }
 
-    void judge(double t, int held, bool stroke, bool allTaps) {
+    void judge(double t, int held, bool stroke, bool allTaps, int normal = -1, int solo = 0) {
         if (!ch) return;
         held &= 31;
-        if (held != previousHeld) articulated = true;
+        // Keep both edges, even when the same colour is still held on the other row.
+        if (normal < 0) normal = held;
+        int soloDown = solo & ~soloHeld;
+        int normalDown = normal & ~normalHeld;
+        if (soloDown) lastSolo = t;
+        normalHeld = normal;
+        soloHeld = solo;
+        if (held != previousHeld || (normalDown & solo)) articulated = true;
         previousHeld = held;
         if (settle(t, held, stroke)) return;
 
@@ -426,10 +442,20 @@ struct Game {
         for (size_t i = first; i < ch->notes.size(); ++i) {
             Note& n = ch->notes[i];
             if (n.hit || n.missed) continue;
-            if (n.time > t + hitWindow + 1e-8) break;
+            // A fresh matching solo edge can play a strum gem. An unrelated
+            // row cannot supply a missing chord finger or fake an open note.
+            bool soloMatch = soloGrace > 0 && (soloDown & n.mask) &&
+                (matchesFrets(n.mask, solo, soloDown, true, difficulty) ||
+                 matchesFrets(n.mask, held, soloDown, true, difficulty));
+            if (n.time > t + hitWindow + (soloMatch ? soloGrace : 0) + 1e-8) break;
             // Expire earlier notes before processing the next input, even if
             // both were queued during a slow frame. A miss breaks a HOPO chain.
-            if (t >= 0 && t - n.time > missWindow + 1e-8) {
+            if (t >= 0 && t - n.time > missWindow + 1e-8 &&
+                !(soloMatch && t - n.time <= missWindow + soloGrace + 1e-8)) {
+                // Keep the late edge open during a solo run only. Never let
+                // this block a real strum aimed at the next note.
+                if (!stroke && !soloDown && !(n.mask & 32) && t-lastSolo < 1.0 &&
+                    t-n.time <= missWindow + soloGrace + 1e-8) return;
                 n.missed = true;
                 combo = 0;
                 misses++;
@@ -439,12 +465,21 @@ struct Game {
                 if (n.isStarPower) cancelStarPowerPhrase(i, n.spPhraseId);
                 continue;
             }
+            if (soloMatch && (!stroke || std::abs(t-n.time) > hitWindow)) {
+                registerHit(n, i, t);
+                // A near-simultaneous strum and tap count as one gesture.
+                if (!stroke && followGrace > 0) coveredUntil = t + followGrace;
+                return;
+            }
             if (t - n.time <= missWindow + 1e-8) target = static_cast<int>(i);
             break;
         }
         if (target >= 0) {
             Note& n = ch->notes[target];
-            if (matchesFrets(n.mask, held, 0, false, difficulty)) {
+            if (matchesFrets(n.mask, held, 0, false, difficulty) ||
+                (stroke && strumMatches(n.mask, held)) ||
+                (soloGrace && solo && (normalDown & n.mask) &&
+                 matchesFrets(n.mask, normal, normalDown, true, difficulty))) {
                 if (stroke) {
                     timing.record(n, t, allTaps);
                     registerHit(n, target, t);
@@ -467,7 +502,7 @@ struct Game {
         if (!stroke) return;
         // A strum immediately following a legato hit can finish that gesture
         // once. A valid next note always takes precedence, even in fast runs.
-        if (t <= coveredUntil + 1e-8 && matchesFrets(lastHitMask, held, 0, false, difficulty)) {
+        if (t <= coveredUntil + 1e-8 && strumMatches(lastHitMask, held)) {
             coveredUntil = -10;
             return;
         }
@@ -481,7 +516,8 @@ struct Game {
 
     void update(double now, int held = 0, bool tapMode = false, float whammyAmt = 0.0f) {
         if (!ch) return;
-        judge(now, held, false, tapMode);
+        if (held == previousHeld) judge(now, held, false, tapMode, normalHeld, soloHeld);
+        else judge(now, held, false, tapMode);
         // Skip sustain scoring and meter drain during the lead-in.
         if (now < -0.05) {
             lastUpdateTime = now;

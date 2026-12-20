@@ -15,10 +15,20 @@ constexpr uint32_t frets[] = {
 constexpr uint32_t power = ORBIS_PAD_BUTTON_R3 | ORBIS_PAD_BUTTON_TOUCH_PAD | ORBIS_PAD_BUTTON_R2;
 constexpr uint32_t strum = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN;
 constexpr uint32_t intercepted = 0x80000000u;
+enum TiltSource { NoTilt, PadTilt, UsbTilt };
+constexpr const char* tiltLabel[] = {"No tilt data", "PS4 guitar", "USB receiver"};
+inline int tiltRelease(int threshold) { return std::max(0, threshold - 20); }
+// A deliberate lift must travel far enough for both the trigger and release.
+inline int learnTilt(int rest, int high) {
+    if (rest < 0 || high > 255 || high - rest < 30 || rest > 226) return 0;
+    return std::min(250, rest + std::max(24, (high-rest)*3/5));
+}
 struct State {
     uint32_t buttons = 0;
     uint8_t whammy = 0, tilt = 0;
     uint8_t x = 128, y = 128;
+    uint8_t normal = 0, solo = 0;
+    TiltSource tiltSource = NoTilt;
 };
 inline uint32_t fretButtons(unsigned mask) {
     uint32_t b = 0;
@@ -48,6 +58,11 @@ inline bool decode(const uint8_t* p, size_t n, State& s) {
     if (p[6] & 0x20) s.buttons |= ORBIS_PAD_BUTTON_OPTIONS;
     if (p[6] & 0x80) s.buttons |= ORBIS_PAD_BUTTON_R3;
     if (p[7] & 0x02) s.buttons |= ORBIS_PAD_BUTTON_TOUCH_PAD;
+    s.normal = p[46] & 31;
+    s.solo = p[47] & 31;
+    if (!(s.normal | s.solo) && (p[6] & 0x40))
+        s.solo = lanes(s.buttons, frets);
+    s.tiltSource = UsbTilt;
     s.whammy = p[44];
     s.tilt = p[45];
     s.x = p[1]; s.y = p[2];
@@ -63,15 +78,25 @@ struct Edges {
     uint32_t last = 0;
     int held = 0;
     bool raised = false, armed = false;
-    struct Event { uint32_t pressed; int held, newFrets; bool strummed; };
+    TiltSource source = NoTilt;
+    int lastThreshold = 0;
+    struct Event { uint32_t pressed; int held, newFrets; bool strummed, tilted; int normal, solo; };
     Event update(State s, const uint32_t* map, bool guitar, int tiltThreshold = 200) {
-        if (!guitar || tiltThreshold == 0) raised = armed = false;
-        else if (s.tilt < 130) { armed = true; raised = false; }
-        else if (armed && s.tilt >= std::clamp(tiltThreshold, 140, 250)) raised = true;
-        if (raised) s.buttons |= ORBIS_PAD_BUTTON_TOUCH_PAD;
+        const int threshold = tiltThreshold ? std::clamp(tiltThreshold, 20, 250) : 0;
+        if (!guitar || source != s.tiltSource || lastThreshold != threshold) armed = raised = false;
+        source = guitar ? s.tiltSource : NoTilt;
+        lastThreshold = threshold;
+        bool tilted = false;
+        if (source != NoTilt && threshold) {
+            if (s.tilt <= tiltRelease(threshold)) { armed = true; raised = false; }
+            else if (armed && s.tilt >= threshold) { tilted = raised = true; armed = false; }
+        }
+        // Tilt is a gameplay gesture. Never turn it into a menu touchpad press.
         uint32_t pressed = s.buttons & ~last;
         int now = lanes(s.buttons, map);
-        Event e{pressed, now, now & ~held, (pressed & strum) != 0};
+        int solo = lanes(fretButtons(s.solo), map) & now;
+        int normal = (now & ~solo) | (lanes(fretButtons(s.normal), map) & now);
+        Event e{pressed, now, now & ~held, (pressed & strum) != 0, tilted, normal, solo};
         last = s.buttons; held = now;
         return e;
     }

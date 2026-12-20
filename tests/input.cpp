@@ -77,13 +77,14 @@ static void reportTests() {
 static void playTests() {
     Edges edges;
     State s{};
-    s.tilt = 234; assert(!edges.update(s,frets,true).pressed);
+    s.tiltSource=PadTilt;
+    s.tilt = 234; assert(!edges.update(s,frets,true).tilted);
     s.tilt = 60; edges.update(s,frets,true);
-    s.tilt = 210; assert(edges.update(s,frets,true).pressed & power);
-    s.tilt = 184; assert(!edges.update(s,frets,true).pressed);
-    s.tilt = 230; assert(!edges.update(s,frets,true).pressed);
+    s.tilt = 210; assert(edges.update(s,frets,true).tilted);
+    s.tilt = 184; assert(!edges.update(s,frets,true).tilted);
+    s.tilt = 230; assert(!edges.update(s,frets,true).tilted);
     s.tilt = 80; edges.update(s,frets,true);
-    s.tilt = 255; assert(edges.update(s,frets,true).pressed & power);
+    s.tilt = 255; assert(edges.update(s,frets,true).tilted);
     Chart chart;
     int masks[] = {1,2,4,8,16,17,21,31,32};
     for (int m : masks) chart.notes.push_back({1.+chart.notes.size(),m});
@@ -105,16 +106,30 @@ static void playTests() {
 static void controlTests() {
     Edges edges;
     State s{};
+    s.tiltSource=PadTilt;
     auto tilt = [&](int angle, int threshold) {
         s.tilt = angle;
-        return (edges.update(s, frets, true, threshold).pressed & power) != 0;
+        auto e=edges.update(s,frets,true,threshold);
+        assert(!(e.pressed & ORBIS_PAD_BUTTON_TOUCH_PAD));
+        return e.tilted;
     };
-    assert(!tilt(129, 140) && !tilt(139, 140) && tilt(140, 140));
-    assert(!tilt(130, 140) && !tilt(255, 140));
-    assert(!tilt(129, 250) && !tilt(249, 250) && tilt(250, 250));
-    assert(!tilt(0, 0) && !tilt(255, 0) && !tilt(255, 200));
-    s.buttons = ORBIS_PAD_BUTTON_TOUCH_PAD;
-    assert(tilt(255, 0));
+    assert(!tilt(120,140) && !tilt(139,140) && tilt(140,140));
+    assert(!tilt(130,140) && !tilt(255,140));
+    assert(!tilt(170,200) && !tilt(199,200) && tilt(201,200));
+    assert(!tilt(180,200) && tilt(201,200));
+    assert(!tilt(0,0) && !tilt(255,0) && !tilt(255,200));
+    assert(!tilt(0,20) && tilt(20,20));
+    assert(!tilt(0,200));
+    s.tiltSource=UsbTilt;
+    assert(!tilt(255,200)); // re-arm on switch
+    assert(!edges.update(s,frets,false).tilted);
+    s.buttons=ORBIS_PAD_BUTTON_TOUCH_PAD;
+    assert(edges.update(s,frets,true,0).pressed & power);
+    assert(!learnTilt(-1,250) && !learnTilt(220,230) && !learnTilt(225,207));
+    for(int rest=0;rest<226;rest++){
+        int threshold=learnTilt(rest,rest+30);
+        assert(tiltRelease(threshold)>=rest && threshold<rest+30);
+    }
     for (int i = 0; i <= 255; ++i)
         assert(whammyAmount(i, 0.f, 0, 100) == i / 255.f);
     assert(whammyAmount(51, 0.f, 20, 150) == 0.f);
@@ -186,7 +201,20 @@ static void routingTests() {
     device[3].connected = 1; device[3].buttons = frets[2];
     assert(lanes(poll().buttons,frets) == 21);
     failInfo = true; nowUs += 1100000;
-    assert(lanes(poll().buttons,frets) == 4); failInfo = false;
+    s=poll(); // a special port can have usable class data despite missing metadata
+    assert(s.tiltSource==PadTilt && s.solo==16 && s.normal==1 && s.tilt==119);
+    parsed.valid=0;
+    device[3].buttons=frets[2]|ORBIS_PAD_BUTTON_L3;
+    s=poll();
+    assert(s.tiltSource==NoTilt && s.solo==4 && lanes(s.buttons,frets)==4);
+    input.usb.status=Live;
+    input.usb.state.tiltSource=UsbTilt;
+    input.usb.state.buttons=frets[3];
+    nowUs+=5100000;
+    s=poll();
+    assert(s.tiltSource==UsbTilt && input.live.usingUsb && lanes(s.buttons,frets)==8);
+    parsed.valid=1;failInfo=false;
+    device[3].buttons=frets[2];
     nowUs += 1100000;
     input.mode.store(Filtered); poll(); assert(filtered == 2);
     input.usb.status = Live; input.usb.state.buttons = frets[3];
@@ -268,4 +296,49 @@ static void readerTests() {
     assert(busy.usb.status == Busy);
     puts("PASS   USB interface and endpoint, report delivery, timeout release, busy device and cleanup");
 }
-int main() { reportTests(); playTests(); controlTests(); customTimingTests(); routingTests(); readerTests(); }
+static void soloTests(){
+    Chart c;
+    Game g;
+    Edges e;
+    uint8_t b[64]={1,128,128,128,128,8};
+    auto send=[&](double t,int main,int solo,bool strum=false){
+        b[46]=main;b[47]=solo;b[5]=strum?4:8;
+        State s;
+        assert(decode(b,64,s));
+        const auto r=e.update(s,frets,true);
+        assert(r.normal==main && r.solo==solo);
+        g.judge(t,r.held,r.strummed,false,r.normal,r.solo);
+        g.update(t,r.held);
+    };
+    for(int lane:{1,2,4,8,16}){
+        c.notes={{1,lane},{1.16,lane},{1.32,lane},{1.6,lane}};
+        g.reset(&c,3);
+        send(.80,lane,0);send(1,lane,lane);send(1.04,lane,0);
+        send(1.16,lane,lane);send(1.21,lane,0);
+        g.update(1.41,lane);
+        send(1.425,lane,lane);
+        assert(g.notesHit==3 && g.isFullCombo() && g.timing.count==0);
+        g.update(1.60,lane);
+        assert(g.notesHit==3); // a held solo fret never repeats on its own
+        send(1.62,lane,0);
+        send(1.64,lane,lane,true);
+        assert(g.notesHit==4 && g.isFullCombo() && g.timing.count==1);
+    }
+    c.notes={{1,1},{1.24,5},{1.51,32}};
+    g.reset(&c,3);
+    send(.9,16,1); // different higher fret resting on main, 100 ms early
+    assert(g.notesHit==1);
+    send(1.12,16,0);send(1.24,16,1);assert(g.notesHit==1);
+    send(1.25,16,5);assert(g.notesHit==2);
+    send(1.51,0,5,true);g.update(1.56,5);
+    assert(g.notesHit==2 && g.overstrums==1);
+    c.notes={{1,1},{1.3,1}};
+    g.reset(&c,3);g.soloGrace=0;send(1,0,1);
+    assert(!g.notesHit);
+    send(1.01,0,1,true);assert(g.notesHit==1);
+    g.soloGrace=.035;
+    send(1.28,0,0);send(1.3,0,1);send(1.31,0,1,true);
+    assert(g.notesHit==2 && !g.overstrums);
+    puts("PASS   repeat solo taps on all five lanes, overlapping rows, grace, chords, open, hold and strum");
+}
+int main() { soloTests(); reportTests(); playTests(); controlTests(); customTimingTests(); routingTests(); readerTests(); }

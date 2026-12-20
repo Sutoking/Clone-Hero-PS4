@@ -151,7 +151,10 @@ inline stage::Display display(int group) {
         v[k] = r[k] ? "+/-" + std::to_string(r[k]) + "%" : "Off";
     v[Fade] = std::to_string(r[Fade]) + " px";
     v[Skin] = g_highwaySkins[r[Skin]].name;
-    v[Offset] = (r[Offset] > 0 ? "+" : "") + ms(r[Offset]);
+    v[Calibrate] = "Start";
+    for(Item k : {Offset, Advance}) v[k] = (r[k] > 0 ? "+" : "") + ms(r[k]);
+    v[SoloGrace] = r[SoloGrace] ? "+" + ms(r[SoloGrace]) : "Off";
+    v[PowerVolume] = std::to_string(r[PowerVolume]) + "%";
     v[Feedback] = feedback[r[Feedback]];
     v[Cooldown] = ms(r[Cooldown]);
     v[Input] = riff::modeLabel[r[Input]];
@@ -161,7 +164,7 @@ inline stage::Display display(int group) {
         v[lane] = getShortButtonMaskName(r[lane]);
     int power = g_laneMasks[5].load();
     v[Power] = power == int(riff::power) ? (r[Tilt] ? "P1 / Tilt / R2" : "P1 / R2")
-                                         : getShortButtonMaskName(power);
+                                         : std::string(getShortButtonMaskName(power)) + (r[Tilt] ? " / Tilt" : "");
     v[Theme] = g_themePresetNames[r[Theme]];
     v[Color] = g_themeSlotNames[r[Color]];
     v[Hue] = std::to_string(r[Hue]) + " deg";

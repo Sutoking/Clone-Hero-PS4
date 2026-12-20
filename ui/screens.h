@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
 #pragma once
 #include "draw.h"
+#include "../calibration.h"
+#include "../power_cues.h"
 #include "../highway.h"
 namespace stage {
 constexpr const char* difficulty[]={"Easy","Medium","Hard","Expert"};
@@ -35,7 +37,7 @@ public:
         if(movie)box(0,0,792,944,night,186);
         mark(104,101);
         label(210,100,"RIFFMASTER",Body,ink);
-        label(440,100,"PS4   /   R6",Small,accent);
+        label(440,100,"PS4   /   R7",Small,accent);
         label(94,253,downloads?"DOWNLOADS":"CLONE HERO",Hero,text,770);
         const char* homeLabels[]={"QUICKPLAY","SETTINGS","DOWNLOADS","QUIT"};
         const char* storeLabels[]={"ENCHOR.US","RHYTHMVERSE","WALLPAPERS","BACK"};
@@ -75,7 +77,7 @@ public:
         const char* t[]={"GUITAR","TIMING","SONG FILES","FEEDBACK"};
         const char* p[]={
           "Strum to move. Green selects and red goes back. Yellow and blue adjust values. Orange restores defaults. Use P1 or raise the neck to activate star power.",
-          "Strum late? Check the median after several familiar songs. A positive calibration offset moves the target later. Note speed only changes the view.",
+          "Run Calibration in Audio. Strum with the clicks, then with the moving markers. A positive audio offset moves the target later.",
           "Add a folder for each song under /data/GH/ or /mnt/usb0/GH/. Include notes.chart or notes.mid, song.ini and song audio. Press yellow in Quickplay to refresh.",
           "Green previews the highlighted sound in Audio. Auto plays a cue and lowers a separate guitar track. The cooldown limits sound frequency while scoring counts every miss."};
         for(int i=0;i<4;i++){
@@ -88,5 +90,6 @@ public:
 #include "library.inc"
 #include "settings.inc"
 #include "performance.inc"
+#include "live.inc"
 };
 }

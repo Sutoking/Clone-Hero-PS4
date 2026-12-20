@@ -51,7 +51,7 @@ static void adjustments() {
             assert(step(key, 0, dir) == 1 && step(key, 1, dir) == 0);
     }
     assert(step(Window, 0, 1) == 40 && step(Window, 40, -1) == 0);
-    assert(step(Tilt, 0, 1) == 140 && step(Tilt, 140, -1) == 0);
+    assert(step(Tilt, 0, 1) == 20 && step(Tilt, 20, -1) == 0);
     for (Item key : {FretGrace, FollowGrace})
         assert(step(key, -1, 1) == 0 && step(key, 0, -1) == -1);
     assert(step(Difficulty, 3, 1) == 0 && step(Difficulty, 0, -1) == 3);
@@ -61,7 +61,7 @@ static void adjustments() {
 static void persistence() {
     Options source, loaded;
     assert(source.read("hit_window_ms", 1) && source.get(Window) == 40);
-    assert(source.read("tilt_threshold", 139) && source.get(Tilt) == 140);
+    assert(source.read("tilt_threshold", 14) && source.get(Tilt) == 20);
     source = Options{};
     std::set<std::string> keys;
     for (int i = 0; i < ItemCount; ++i) {
