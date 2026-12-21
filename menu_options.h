@@ -7,7 +7,7 @@
 namespace menu {
 enum Item {
     Difficulty, Timing, Window, FretGrace, FollowGrace, AllTaps, Bot, SoloGrace,
-    Speed, Size, Fade, Opacity, Flames, Skin, Shuffle,
+    Speed, Size, Fade, Opacity, Flames, Effects, Milestones, PowerGems, Skin, Shuffle,
     Calibrate, Offset, Advance, Feedback, Volume, Cooldown, Pitch, Variation, Stem, Crowd, PowerVolume,
     Test, Input, Tilt, Deadzone, Gain, Preset, Green, Red, Yellow, Blue, Orange, Power,
     Theme, Color, Hue, Saturation, Brightness, ResetColor, Hud, Lyrics, Motion, FrameMeter,
@@ -34,6 +34,9 @@ constexpr Spec spec[]={
     {"Fade-in","Distance at the top over which notes become visible. Zero removes the fade.",0,150,100,10,"fade_pixels"},
     {"Surface opacity","Show more of the stage through the highway. The clear skin stays clear.",0,100,100,5,"surface_opacity"},
     {"Hit flames","Light up the frets when you hit a note.",0,1,1,1,"hit_flames"},
+    {"Highway effects","Flames grow with your multiplier. Full adds sparks, streaks and rail bursts.",0,2,2,1,"highway_effects",true},
+    {"Milestones","Celebrate clean runs at 33%, 66% and 95%, big scores and fast streaks.",0,1,1,1,"milestones"},
+    {"Star Power gems","Turn all gems electric blue while Star Power is active.",0,1,1,1,"power_gems"},
     {"Highway skin","Choose a fretboard. Turn shuffle off to keep it for every song.",0,20,0,1,nullptr,true},
     {"Shuffle skins","Pick another highway each time a song starts."},
     {"Calibration","Strum with sound, then moving markers. Review your offsets before saving."},

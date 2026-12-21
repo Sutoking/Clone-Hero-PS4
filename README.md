@@ -1,16 +1,28 @@
-# Clone Hero PS4 • Riffmaster R10
+# Clone Hero PS4 • Riffmaster R11
 
-R10 prepares video frames ahead of playback, selects each frame by the song clock and keeps the current lyric visible through its last word. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4).
+R11 shows your multiplier, clean runs and big scoring bursts on the highway, even with the score hidden. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4).
 
-## Install alongside R9
+## Install alongside R10
 
 1. Set the guitar's switch beside the charging port to **PS4**, insert its USB receiver and press the PS button. Check that the guitar controls the dashboard.
-2. Install `CloneHero-Riffmaster-1.63-R10.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R10**. Its title ID is `RIFM01639`. If prompted to replace an older release, cancel and check the filename.
+2. Install `CloneHero-Riffmaster-1.63-R11.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R11**. Its title ID is `RIFM01640`. If prompted to replace an older release, cancel and check the filename.
 3. On **Home**, press **Options** to open **Input Test**. A DualShock 4 works too. Set the controller down so its buttons don't affect the readings.
 4. Press each fret on both rows. Check that G, R, Y, B and O light up. Hold green and orange together, then strum once down and once up. Both counters should increase by one. Release everything and check that no fret stays lit.
 5. Press **Options** again. Open **Quickplay** with green, choose a song and difficulty, then press green to start.
 
-R9 (`RIFM01638`) can stay installed. R10 looks for its own settings and statistics first, then imports R9 or an older save if needed. Changes go to `/data/GH/riff10_settings.ini` and `/data/GH/riff10_stats.ini`. Song and background folders remain shared. Deleting a song affects both versions.
+R10 (`RIFM01639`) can stay installed. R11 looks for its own settings and statistics first, then imports R10 or an older save if needed. Changes go to `/data/GH/riff11_settings.ini` and `/data/GH/riff11_stats.ini`. Song and background folders remain shared. Deleting a song affects both versions.
+
+## Reading the highway
+
+Turn off **Settings → Appearance → Score display** to hide the counter. Three independent options in **Settings → Highway** stay enabled by default.
+
+- **Highway effects** starts on **Full**. At 10, 20 and 30 consecutive hits, rail lights show 2×, 3× and 4×. A pulse races toward the horizon each time your multiplier increases. Flames grow with the active multiplier up to 8×. Fast passages add sparks and longer streaks behind incoming gems. **Low** keeps the lights and caps flame growth. **Off** restores fixed-size flames. Turn **Hit flames** off to remove flames and embers completely.
+- **Milestones** shows gold full-combo badges at 33%, 66% and 95% of the chart's notes. Each chord counts once. A miss or overstrum ends the clean run. A section jump or autoplay rules out an FC for that attempt. Skipping an empty rest with R1 is fine. Finish clean to earn the FC on Results.
+- **Star Power gems** turns playable notes and sustains electric blue during activation. The five targets keep their colours. Switch this off to keep lane colours throughout the song.
+
+Once you reach a 30-note streak, the game checks the last two seconds of hits. **Shredding** takes 14 hits or 8 hits worth at least 4,200 points. **Face Melter** takes 22 hits or 10 hits worth at least 7,800 points. These totals include chords and Star Power. Sustains contribute to your score separately. Run announcements have a nine-second cooldown, with an exception for an immediate upgrade to Face Melter.
+
+Score badges start at 100K, then 250K, 500K, 750K, 1M and every 500K after that. If you reach one during an FC badge, the score badge waits. All badges sit to the right of the lane above the Star Power meter.
 
 ## Song videos and album covers
 
@@ -84,7 +96,7 @@ Ready appears at 50% with two rising tones. Full appears at 100% in gold with th
 | Group | What you can change |
 | --- | --- |
 | Gameplay | Default difficulty, timing preset, hit window (±40 to ±150 ms), fret and HOPO grace (0–100 ms each), Solo assist, All-Taps and Autoplay (bot play). Choosing a timing preset resets all three timing overrides. |
-| Highway | Note speed (75–150%), gem size (80–120%), fade-in distance (0–150 px), surface opacity, hit flames, skins and shuffle. |
+| Highway | Note speed (75–150%), gem size (80–120%), fade-in distance (0–150 px), surface opacity, hit flames, highway effects, milestones, Star Power gems, skins and shuffle. |
 | Audio | Calibration, audio offset, video lead, miss feedback, miss FX, Star Power and crowd volumes, cooldown, pitch variation, level variation and guitar dip. Press green on a volume row to preview it. |
 | Controller | Input Test, saved input source, tilt threshold (Off or 20–250), whammy gain (50–150%), whammy dead zone (0–50%) and button remapping. |
 | Appearance | Theme colours, HUD, lyrics, menu motion and frame timing. |
@@ -150,7 +162,7 @@ The readers preserve authored lower difficulties. The five-fret path reads natur
 
 ## If the guitar stays silent
 
-In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R10 saves your input source for the next launch. The DualShock remains available in every mode.
+In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R11 saves your input source for the next launch. The DualShock remains available in every mode.
 
 | Method | What it tries |
 | --- | --- |
@@ -184,7 +196,7 @@ The input worker polls independently of the 512-sample audio buffer. Separate US
 
 ## Building with recorded misses
 
-The R5 recordings work unchanged in R10. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
+The R5 recordings work unchanged in R11. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
 
 After setting up the toolchain below, run the build with the folder's absolute path.
 
@@ -205,6 +217,7 @@ The checked-in masks are ready to build. To regenerate them with Python 3 and Pi
 The upstream 1.63 tag points to a tree whose build version is 1.22. This branch imports the separate [1.63 release source archive](https://github.com/rieuxmin/Clone-Hero-PS4/releases/tag/1.63) before the Riffmaster changes.
 
 - Source archive SHA-256 `dbe165cad12f55816b613c25e73bf42c0052a0b155248c7dcf876189e4840059`
+- R11 test PKG with local WAVs, SHA-256 `7d95db078a7045e9ec312882f82d8259a1d025114d1e258d2bb84b0ab37f45e8` (10,027,008 bytes).
 - R10 test PKG with local WAVs, SHA-256 `c77095dc87f942447420e1ee88518a35b4d25ff5acbf27f4d295da711a8a8036` (9,961,472 bytes).
 - R9 test PKG with local WAVs, SHA-256 `6053d8fda1bb55468baf4ea62c065f8f9680ac879df759c194913ac5ea3ae58d` (9,961,472 bytes).
 - R8 test PKG with local WAVs, SHA-256 `304975dcfc1c755a3ca56e0e992fa3efd9d14d6c97061ce34e3ee726e64b2f7e` (9,961,472 bytes).
@@ -223,17 +236,18 @@ export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 ./build_pkg.sh
 ./tests/run.sh
-"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R10.pkg
+"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R11.pkg
 ```
 
 Run the host tests after building so the downloaded `dr_wav.h` is present. They use OpenOrbis types and simulated device calls.
 
 - **Calibration and feedback** cover signed offsets, duplicate and missed beats, drift, playback alignment, mute, ready and full transitions, and independent solo edges.
 - **Input** covers all 1,024 two-row fret combinations, strum directions, tilt, invalid reports, multiple users, reconnects, native and USB input, timeouts and a busy USB interface.
+- **Highway feedback** covers FC eligibility, competing badges, dense runs, flame limits, score thresholds and rendering the busiest effects with the HUD hidden.
 - **Gameplay and display** cover timing boundaries, chords, HOPOs, taps, chart and MIDI parsing, section jumps, timing statistics, highway motion at all 64 difficulty/speed combinations, menu options and screen rendering.
 - **Audio** covers all 15 cooldowns, mixed and separate tracks, gain and headroom, stereo channels, clip lengths, incompatible WAVs, whole-bank fallback, pitch and level ranges, crowd volume and guitar dip.
 
-The R10 test package passed 29 package checks. All 35 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
+The R11 test package passed 29 package checks. All 35 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
 
 ### Input references
 

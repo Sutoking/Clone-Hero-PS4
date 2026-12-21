@@ -131,6 +131,8 @@ inline stage::Display display(int group) {
     const char* feedback[] = {"Auto", "Sound only", "Guitar dip only", "Off"};
     const char* presets[] = {"DualShock", "Bumpers + triggers", "Alternate", "Riffmaster", "Custom"};
     const char* pools[] = {"Space", "Installed", "Space + installed"};
+    const char* effects[] = {"Off", "Low", "Full"};
+    v[Effects] = effects[r[Effects]];
     v[Difficulty] = stage::difficulty[r[Difficulty]];
     v[Timing] = timing[r[Timing]];
     Game preview;

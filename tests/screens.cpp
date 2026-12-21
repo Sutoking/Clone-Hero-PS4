@@ -6,6 +6,7 @@
 #include "../font_hd.h"
 #include "../ui/screens.h"
 #include "../ui/lyrics.h"
+#include "../ui/encore.h"
 #include "../frame_times.h"
 #include <algorithm>
 #include <cassert>
@@ -44,6 +45,9 @@ static Display sampleDisplay() {
     set(menu::Fade, "100 px", 100);
     set(menu::Opacity, "85%", 85);
     set(menu::Flames, "On", 1);
+    set(menu::Effects, "Full", 2);
+    set(menu::Milestones, "On", 1);
+    set(menu::PowerGems, "On", 1);
     set(menu::Skin, "Electric", 2);
     set(menu::Shuffle, "Off");
 
@@ -241,6 +245,33 @@ int main(int argc, char** argv) {
     save("downloads");
 
     const Display d = sampleDisplay();
+    {
+        Game g;
+        auto& s=g.performance;
+        auto clear=[](){std::fill(std::begin(fb),std::end(fb),night);};
+        auto changed=[](Color pixel){return pixel!=night;};
+        for(auto cue:{encore::Clean,encore::Score,encore::Shred,encore::Overload}){
+            s.call(cue,cue==encore::Clean?95:cue==encore::Score?1000000:25,10);
+            clear();
+            fx::badge(ui,s,10.25,2);
+            assert(std::count_if(std::begin(fb),std::end(fb),changed)>35000);
+            for(int y=0;y<height;++y)
+                assert(std::none_of(fb+y*width,fb+y*width+1120,changed));
+            clear();
+            fx::badge(ui,s,12,2);
+            assert(std::none_of(std::begin(fb),std::end(fb),changed));
+        }
+        g.combo=70;g.spActive=true;g.lastHitTime=10;
+        s.surge=10;s.peak=2;
+        for(int i=0;i<64;++i)s.strike(9.37+i*.01,i%2?31:32,400,8);
+        fx::rails(ui,g,10.05,0);
+        assert(std::none_of(std::begin(fb),std::end(fb),changed));
+        fx::rails(ui,g,10.05,2);
+        fx::embers(ui,g,10.05);
+        assert(std::count_if(std::begin(fb),std::end(fb),changed)>5000);
+        puts("PASS   score-hidden badges stay beside the lane, expiry and full-load effects");
+    }
+
     int rows = 0;
     for (int i = 0; i < menu::groupCount; ++i) {
         menu::Cursor c{i, 0, true};

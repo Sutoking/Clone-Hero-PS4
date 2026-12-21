@@ -1,6 +1,7 @@
 // Five-fret scoring for the PS4 Riffmaster build.
 #pragma once
 #include "miss_audio.h"
+#include "encore.h"
 #include <vector>
 #include <string>
 #include <cmath>
@@ -94,6 +95,7 @@ struct Game {
     int rockMeter = 70;
     miss::Gate feedback;
     StrumTiming timing;
+    encore::Performance performance;
 
     // Star Power / Overdrive state (Clone Hero / YARG exact 0..100% bar with active recharge)
     double starPower = 0.0;       // 0.0 .. 100.0
@@ -148,6 +150,7 @@ struct Game {
 
     void reset(Chart* chartPtr, int diff, int profile = 1) {
         ch = chartPtr;
+        performance = {};
         first = 0;
         score = 0;
         combo = 0;
@@ -190,7 +193,8 @@ struct Game {
         }
     }
 
-    void seekTo(double targetTime) {
+    void seekTo(double targetTime, bool skipRest=false) {
+        performance.seek(skipRest);
         if (!ch) return;
         first = 0;
         combo = 0;
@@ -217,6 +221,11 @@ struct Game {
     // Clone Hero / YARG Full Combo (FC) state: true as long as 0 misses and 0 overstrums
     bool isFullCombo() const {
         return (misses == 0 && overstrums == 0);
+    }
+
+    bool earnedFC() const {
+        return ch && !ch->notes.empty() && size_t(notesHit)==ch->notes.size() &&
+               isFullCombo() && performance.eligible && !performance.autoPlayed;
     }
 
     // Clone Hero / YARG Base Multiplier: 1x (0-9), 2x (10-19), 3x (20-29), 4x (30+)
@@ -335,7 +344,9 @@ struct Game {
             for (int l = 0; l < 5; l++) laneFlameTime[l] = t;
         }
 
-        score += 50 * std::max(1, chordCount) * mult;
+        const int points = 50 * std::max(1, chordCount) * mult;
+        score += points;
+        performance.strike(t,n.mask,points,mult);
         rockMeter = std::min(100, rockMeter + 2);
         lastHitTime = t;
         lastHitMask = n.mask;

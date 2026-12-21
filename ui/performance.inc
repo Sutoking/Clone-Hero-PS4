@@ -47,7 +47,7 @@
 
     void results(const string& song, const string& artist, int played, int replay,
                  int cursor, const Report& r) const {
-        const bool fc = r.hits > 0 && r.misses == 0 && r.over == 0;
+        const bool fc = r.eligible && r.hits > 0 && r.misses == 0 && r.over == 0;
         head(fc ? "FULL COMBO" : "RESULTS", difficulty[played]);
         label(88, 235, song, Title, text, 1744);
         label(92, 319, artist, Body, secondary, 1740);

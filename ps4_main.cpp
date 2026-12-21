@@ -1072,6 +1072,7 @@ static void drawOfficialCloneHeroLogo(uint32_t* fb, int centerX, int topY) {
 #include "highway.h"
 #include "ui/screens.h"
 #include "ui/lyrics.h"
+#include "ui/encore.h"
 #include "frame_times.h"
 static int g_gemSize=100, g_fadePixels=100, g_surfaceOpacity=100, g_hitFlames=1;
 static std::atomic<int> g_cheerVolume{100}, g_missPitch{2}, g_missVariation{6}, g_stemReduction{50};
@@ -2829,7 +2830,7 @@ static void drawSustainActiveFlare(uint32_t* fb, float cx, float cy, double now,
 static constexpr double flameDuration = highway::flameDuration;
 static void drawReceptorHitFlame(uint32_t* fb, float cx, float cy, double ageSec, bool spActive,
                                  uint32_t laneCol = C(245, 158, 11), uint32_t laneBright = C(254, 240, 138),
-                                 double now = 0.0, int laneIdx = 0) {
+                                 double now = 0.0, int laneIdx = 0, float scale = 1.f) {
     const double maxDur = flameDuration;
     if (ageSec < 0.0 || ageSec > maxDur) return;
     float progress = (float)(ageSec / maxDur); // 0.0 -> 1.0
@@ -2838,8 +2839,8 @@ static void drawReceptorHitFlame(uint32_t* fb, float cx, float cy, double ageSec
     // Continuous turbulence phase so rapid note streams never look static
     float contT = (float)((now > 0.0 ? now : ageSec) * 40.0 + laneIdx * 2.37);
 
-    float shootLift = progress * progress * 48.0f;
-    float plumeSpan = (112.0f * (0.45f + 0.55f * fastSin(progress * 2.25f))) * (0.68f + 0.32f * life);
+    float shootLift = progress * progress * 48.0f * scale;
+    float plumeSpan = scale * (112.0f * (0.45f + 0.55f * fastSin(progress * 2.25f))) * (0.68f + 0.32f * life);
 
     // 1. Initial Hit Flash & Electric Cyan Star Sparks right inside the receptor (first 0.16s)
     if (ageSec < 0.16) {
@@ -2866,6 +2867,7 @@ static void drawReceptorHitFlame(uint32_t* fb, float cx, float cy, double ageSec
 
     float invPlumeSpan = 1.0f / std::max(1.0f, plumeSpan);
 
+    const float breadth=.76f+.24f*scale;
     // 2. Upward-Shooting 3-Tongue Flame Plume (Wider & Taller)
     for (int y = yBottom; y >= yTop; y--) {
         if ((unsigned)y >= (unsigned)H) continue;
@@ -2897,7 +2899,7 @@ static void drawReceptorHitFlame(uint32_t* fb, float cx, float cy, double ageSec
         uint32_t* row = fb + (size_t)y * W;
 
         for (int tIdx = 0; tIdx < 3; tIdx++) {
-            float tw = tongueW[tIdx];
+            float tw = tongueW[tIdx] * breadth;
             if (tw <= 1.0f) continue;
             float tcx = tongueCx[tIdx];
             int sL = std::max(minPx, (int)(tcx - tw));
@@ -2929,11 +2931,11 @@ static void drawReceptorHitFlame(uint32_t* fb, float cx, float cy, double ageSec
         }
     }
 
-    // 3. 12 Upward-Shooting Embers that Rise with the Burst and Vanish
-    for (int s = 0; s < 12; s++) {
+    // Scale the ember fan along with the plume.
+    for (int s = 0; s < int(12*scale); s++) {
         float spkFrac = std::clamp(progress * (1.04f + (s % 4) * 0.16f), 0.0f, 1.0f);
         float spreadDir = ((s & 1) ? 1.0f : -1.0f) * (6.0f + (s % 5) * 4.8f);
-        float sx = cx + spreadDir * spkFrac + fastSin(contT * 0.6f + s * 1.4f) * 6.0f * spkFrac;
+        float sx = cx + breadth * spreadDir * spkFrac + fastSin(contT * 0.6f + s * 1.4f) * 6.0f * spkFrac;
         float sy = cy - shootLift - spkFrac * (plumeSpan + 34.0f);
         float sRad = (1.0f - spkFrac) * 3.8f * life + 0.8f;
         int sAlpha = (int)((1.0f - spkFrac) * life * 245.0f);
@@ -3060,7 +3062,8 @@ static int64_t g_playSeqCounter = 1;
 
 static void loadSongPlayStats() {
     g_songStatsMap.clear();
-    FILE* f = fopen("/data/GH/riff10_stats.ini", "rb");
+    FILE* f = fopen("/data/GH/riff11_stats.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff10_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff9_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff8_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff7_stats.ini", "rb");
@@ -3100,7 +3103,7 @@ static void loadSongPlayStats() {
 
 static void saveSongPlayStats() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff10_stats.ini", "wb");
+    FILE* f = fopen("/data/GH/riff11_stats.ini", "wb");
     if (!f) return;
     for (const auto& kv : g_songStatsMap) {
         if (kv.second.playCount > 0 || kv.second.lastPlayedSeq > 0 || kv.second.bestScore > 0) {
@@ -4126,7 +4129,7 @@ static void applyTiming(Game& game, int diff) {
 }
 static void saveUserSettings() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff10_settings.ini", "wb");
+    FILE* f = fopen("/data/GH/riff11_settings.ini", "wb");
     if (!f) return;
     fprintf(f, "highway_theme=%d\n", fretboardTheme);
     fprintf(f, "random_highway=%d\n", g_randomHighwayEachSong ? 1 : 0);
@@ -4158,7 +4161,8 @@ static void saveUserSettings() {
 }
 
 static void loadUserSettings() {
-    FILE* f = fopen("/data/GH/riff10_settings.ini", "rb");
+    FILE* f = fopen("/data/GH/riff11_settings.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff10_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff9_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff8_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff7_settings.ini", "rb");
@@ -7126,7 +7130,7 @@ int main() {
             backdrop();
             ui.results(chart.title, chart.artist, g.difficulty, selectedDiff, resultsCursor,
                        {g.score, g.notesHit, g.misses, g.overstrums, g.maxCombo, g.getStarRating(),
-                        g.timing.early, g.timing.late, g.timing.count, g.timing.median()});
+                        g.timing.early, g.timing.late, g.timing.count, g.timing.median(), g.earnedFC()});
             flip();
             continue;
         }
@@ -7164,7 +7168,7 @@ int main() {
                             if (chart.notes[i].time - now > 2.5) {
                                 double targetSec = std::max(0.0, chart.notes[i].time - 1.8);
                                 g_tail.store(g_head.load());
-                                g.seekTo(targetSec);
+                                g.seekTo(targetSec,true);
                                 requestSeekSec(targetSec);
                                 cachedSectionIdx = 0;
                             }
@@ -7180,6 +7184,7 @@ int main() {
 
                 // Bot Autoplay: If enabled, automatically strum/tap notes when they cross the hit line!
                 if (g_botAutoplay.load()) {
+                    g.performance.autoPlayed=true;
                     for (size_t ni = g.first; ni < chart.notes.size(); ni++) {
                         Note& n = chart.notes[ni];
                         if (n.hit || n.missed) continue;
@@ -7209,6 +7214,8 @@ int main() {
                     g.activateStarPower(now);
                     g_powerUntil=-10;
                 }
+                g.performance.update(now,g.combo,g.activeMultiplier(),g.notesHit,
+                                     int(chart.notes.size()),g.score,g.isFullCombo());
                 int cue=g_lamp.update(g.starPower,g.spActive,now);
                 if (cue) g_powerCue.store(cue);
 
@@ -7228,7 +7235,7 @@ int main() {
                         if (!catalog.empty() && selectedSong >= 0 && selectedSong < (int)catalog.size()) {
                             int totalJudged = g.notesHit + g.misses;
                             int pct = (totalJudged > 0) ? (g.notesHit * 100) / totalJudged : 100;
-                            bool isFC = (totalJudged > 0 && g.misses == 0 && g.overstrums == 0);
+                            bool isFC = g.earnedFC();
                             int earnedStars = g.getStarRating();
                             recordSongCompletionStats(catalog[selectedSong], g.score, earnedStars, g.maxCombo, pct, isFC);
                         }
@@ -7339,6 +7346,10 @@ int main() {
                                   W, H, g_opaqueDeck, g_cachedFade);
         }else memcpy(fb,g_stageCacheFb[stageVariant],W*H*sizeof(uint32_t));
 
+        const int effects=g_extra.get(menu::Effects);
+        const bool powered=g.spActive && g_extra.get(menu::PowerGems);
+        stage::fx::rails(ui,g,now,effects);
+
         // O(1) Cached Current Song Section Header in Bottom-Right Corner (x = 1468, y = 1012, w = 424, h = 48)
         // Leaves the entire 1920px top of the screen 100% open for centered high-definition synced lyrics!
         const char* secLabel = chart.title.c_str();
@@ -7426,7 +7437,7 @@ int main() {
             int y2 = std::max(HORIZON_Y, int(highway::y(endP) + .5f));
             if (n.mask & 32) {
                 bool dead = n.missed || (n.hit && !n.sustainActive);
-                uint32_t color = dead ? C(70, 72, 90) : g.spActive ? C(55, 190, 244) : C(179, 98, 245);
+                uint32_t color = dead ? C(70, 72, 90) : powered ? C(55, 190, 244) : C(179, 98, 245);
                 for (int y = y2; y < y1; ++y) {
                     int radius = int(.43f * (TOP_W + (y - HORIZON_Y) * highway::slope));
                     hlineAlpha(fb, W/2 - radius, W/2 + radius, y, 1, color, dead ? 50 : 105);
@@ -7444,8 +7455,8 @@ int main() {
                 bool activelyHeldTail = n.hit && n.sustainActive && !n.missed && (now >= n.time) && (now <= n.time + n.sustain + 0.05);
                 if (activelyHeldTail) activeSustainLane[l] = true;
 
-                uint32_t tailOuter  = deadTail ? C(62, 66, 76) : ((g.spActive || n.isStarPower) ? C(14, 165, 233) : col[l]);
-                uint32_t tailBright = (g.spActive || n.isStarPower) ? C(186, 248, 255) : bright[l];
+                uint32_t tailOuter  = deadTail ? C(62, 66, 76) : ((powered || n.isStarPower) ? C(14, 165, 233) : col[l]);
+                uint32_t tailBright = (powered || n.isStarPower) ? C(186, 248, 255) : bright[l];
 
                 for (int sy = y2; sy < y1; sy++) {
                     double sp = (double)(sy - HORIZON_Y) / (double)(HIT_Y - HORIZON_Y);
@@ -7539,6 +7550,21 @@ int main() {
             drawCloneHeroReceptor(fb, rxCenter, (float)HIT_Y, radX, radY, col[l], bright[l], isHeld, laneEnabled, isSustainedOrHit);
         }
 
+        // Hit feedback
+        for (int l = 0; l < 5; l++) {
+            float rxCenter = hitX0 + (l + 0.5f) * hitLaneW;
+            if (activeSustainLane[l]) {
+                drawSustainActiveFlare(fb, rxCenter, (float)HIT_Y, now, g.spActive, col[l], bright[l], whammyAmt);
+            }
+            double flameAge = now - g.laneFlameTime[l];
+            if (highway::showFlame(g_hitFlames, flameAge)) {
+                drawReceptorHitFlame(fb, rxCenter, (float)HIT_Y, flameAge, g.spActive, col[l], bright[l], now, l,
+                    encore::flameScale(effects,g.activeMultiplier(),g.performance.peak));
+            }
+        }
+
+        if(effects==2 && g_hitFlames)stage::fx::embers(ui,g,now);
+
         // Draw far to near. Never enlarge a low-resolution sprite at the line.
         size_t stop = g.first;
         while (stop < chart.notes.size() && chart.notes[stop].time <= visual + highwayDur) ++stop;
@@ -7550,29 +7576,20 @@ int main() {
             if (n.mask & 32) {
                 int w = int(highway::width(p) + .5f);
                 drawOpenNoteBar3D(fb, (W - w)/2, w, int(highway::y(p) + .5f),
-                    double(w) / BOT_W, n.isStarPower || g.spActive, n.missed, n.isHopo, n.isTap);
+                    double(w) / BOT_W, n.isStarPower || powered, n.missed, n.isHopo, n.isTap);
             } else {
                 for (int l = 0; l < 5; ++l) if (n.mask & (1 << l))
-                    drawRoadGem(fb, l, p, col[l], n.isHopo, n.isTap, n.isStarPower || g.spActive, n.missed, g_gemSize);
+                    drawRoadGem(fb, l, p, powered ? stage::fx::electric : col[l], n.isHopo,
+                                n.isTap, n.isStarPower, n.missed, g_gemSize);
             }
         }
         fade.finish(fb);
 
-        // Hit feedback
-        for (int l = 0; l < 5; l++) {
-            float rxCenter = hitX0 + (l + 0.5f) * hitLaneW;
-            if (activeSustainLane[l]) {
-                drawSustainActiveFlare(fb, rxCenter, (float)HIT_Y, now, g.spActive, col[l], bright[l], whammyAmt);
-            }
-            double flameAge = now - g.laneFlameTime[l];
-            if (highway::showFlame(g_hitFlames, flameAge)) {
-                drawReceptorHitFlame(fb, rxCenter, (float)HIT_Y, flameAge, g.spActive, col[l], bright[l], now, l);
-            }
-        }
-
         // ====================================================================
         // Gameplay overlays and pause menu
         if (state != STATE_PAUSED) {
+            if(g_extra.get(menu::Milestones) && songOutroFrames==0)
+                stage::fx::badge(ui,g.performance,now,effects);
             if (g_extra.get(menu::Hud)) drawCloneHeroScoreBoxHUD(fb, g, chart, now);
             if (g_extra.get(menu::Hud) || g_lamp.state!=charge::Charging)
                 ui.power(g.starPower,g_lamp,now,g_extra.get(menu::Motion));
@@ -7590,7 +7607,7 @@ int main() {
                 const int bannerW = 720, bannerH = 144;
                 const int bx = (W - bannerW) / 2, by = 316;
                 drawLiquidGlassModal(fb, bx, by, bannerW, bannerH, C(253, 224, 71), g_themeTrimPrimary);
-                const bool fc = g.notesHit > 0 && g.isFullCombo();
+                const bool fc = g.earnedFC();
                 drawTextHDCentered(fb, W / 2, by + 22, fc ? "FULL COMBO!" : "SONG COMPLETE",
                                    C(253, 224, 71), true, bannerW - 48);
                 drawTextHDCentered(fb, W / 2, by + 90, "GREEN / X   RESULTS",

@@ -17,7 +17,7 @@ else
 fi
 "${CXX:-c++}" -std=c++17 -O2 -pthread -Wall -Wextra tests/media.cpp -o build/media-tests
 build/media-tests
-for suite in calibration menu audio_options highway_options screens; do
+for suite in calibration menu audio_options highway_options encore screens; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra "tests/$suite.cpp" -o "build/$suite-tests"
     "build/$suite-tests"
 done
