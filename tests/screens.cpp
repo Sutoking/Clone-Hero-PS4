@@ -221,6 +221,11 @@ int main(int argc, char** argv) {
     lyrics.draw(fb,chart,10.25);assert(lyrics.current==1);
     lyrics.draw(fb,chart,4.25);assert(lyrics.current==0);
     lyrics.prepare(chart);assert(lyrics.current==-1);
+    chart.lyrics={{4,5.88,"One two",{{4,"One"},{5.55,"two"}}},{6,7,"Three",{{6,"Three"}}}};
+    lyrics.prepare(chart);
+    assert(lyrics.index(chart,5.55)==0 && lyrics.index(chart,5.95)==0);
+    assert(lyrics.index(chart,6)==1 && lyrics.index(chart,4.75)==0);
+    puts("PASS   final word stays visible across closely spaced lyric phrases");
     FrameTimes meter;
     meter.sample(1);
     for(int n=1;n<=60;++n)meter.sample(n*16667+1);

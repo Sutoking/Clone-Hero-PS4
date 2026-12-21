@@ -27,20 +27,47 @@ int main(int argc,char** argv) {
     assert(p.open(argv[1]) && p.isH264Stream && p.threadRunning);
     int n=p.frameOffsets.size();
     assert(n>100 && p.outputIdx==0);
-    auto wait=[&](int want) {
-        for(int i=0;i<10000 && p.decodedFrameIdx!=want;++i) usleep(1000);
-        if(p.decodedFrameIdx!=want) fprintf(stderr,"Wanted %d, got %d\n",want,p.decodedFrameIdx.load());
-        assert(p.decodedFrameIdx==want);
+    auto has=[&](int64_t index){
+        pthread_mutex_lock(&p.displayLock);
+        bool found=std::find(p.stamps,p.stamps+p.slots,index)!=p.stamps+p.slots;
+        pthread_mutex_unlock(&p.displayLock);
+        return found;
+    };
+    auto wait=[&](int64_t index) {
+        for(int i=0;i<10000 && !has(index);++i) usleep(1000);
+        if(!has(index)) fprintf(stderr,"Missing frame %lld\n",(long long)index);
+        assert(has(index));
+    };
+    auto stamp=[&](){
+        pthread_mutex_lock(&p.displayLock);
+        int64_t val=p.pinned<0?-1:p.stamps[p.pinned];
+        pthread_mutex_unlock(&p.displayLock);
+        return val;
     };
     auto* pinned=p.stageFrame(0);
     uint64_t first=digest(pinned);
-    for(int want:{1,6,42,93,n/2,n/2+23,n/4,3,n-1,0}) {
-        p.targetFrameIdx=want;
-        wait(want);
-        assert(digest(pinned)==first);
+    wait(p.ahead);
+    assert(stamp()==0 && digest(pinned)==first);
+    // A stall of four video frames must not require another decode to resume.
+    for(int i=0;i<=p.ahead;++i){
+        assert(p.stageFrame((i+.1)/p.fps) && stamp()==i);
+        assert(p.stageFrame((i+.9)/p.fps) && stamp()==i);
     }
-    assert(digest(p.stageFrame(0))==first);
-    puts("PASS   worker catch-up, section seeks, loop and pinned frame");
+    for(int want:{6,42,93,n/2,n/2+23,n/4,3,n-1,n,n+8,0}) {
+        p.stageFrame(want/p.fps);
+        wait(want);
+        auto* current=p.stageFrame(want/p.fps);
+        assert(current && stamp()==want);
+        auto hash=digest(current);
+        wait(want+p.ahead);
+        assert(stamp()==want && digest(current)==hash);
+        if(want==n || !want)assert(hash==first);
+    }
+    p.songSpecific=true;
+    p.stageFrame(p.durationSec+1,p.durationSec+2);
+    wait(n-1);
+    assert(p.stageFrame(p.durationSec+1,p.durationSec+2) && stamp()==n-1);
+    puts("PASS   four-frame prefetch, catch-up, section seeks, pinned frames, loop and song outro");
     p.close();
     assert(p.open(argv[1]));
     // Hold the worker at zero while driving the decoder directly.

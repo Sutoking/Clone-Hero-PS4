@@ -38,7 +38,7 @@ public:
         if(movie)box(0,0,792,944,night,186);
         mark(104,101);
         label(210,100,"RIFFMASTER",Body,ink);
-        label(440,100,"PS4   /   R9",Small,accent);
+        label(440,100,"PS4   /   R10",Small,accent);
         label(94,253,downloads?"DOWNLOADS":"CLONE HERO",Hero,text,770);
         const char* homeLabels[]={"QUICKPLAY","SETTINGS","DOWNLOADS","QUIT"};
         const char* storeLabels[]={"ENCHOR.US","RHYTHMVERSE","WALLPAPERS","BACK"};

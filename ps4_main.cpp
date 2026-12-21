@@ -3060,7 +3060,8 @@ static int64_t g_playSeqCounter = 1;
 
 static void loadSongPlayStats() {
     g_songStatsMap.clear();
-    FILE* f = fopen("/data/GH/riff9_stats.ini", "rb");
+    FILE* f = fopen("/data/GH/riff10_stats.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff9_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff8_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff7_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff6_stats.ini", "rb");
@@ -3099,7 +3100,7 @@ static void loadSongPlayStats() {
 
 static void saveSongPlayStats() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff9_stats.ini", "wb");
+    FILE* f = fopen("/data/GH/riff10_stats.ini", "wb");
     if (!f) return;
     for (const auto& kv : g_songStatsMap) {
         if (kv.second.playCount > 0 || kv.second.lastPlayedSeq > 0 || kv.second.bestScore > 0) {
@@ -4125,7 +4126,7 @@ static void applyTiming(Game& game, int diff) {
 }
 static void saveUserSettings() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff9_settings.ini", "wb");
+    FILE* f = fopen("/data/GH/riff10_settings.ini", "wb");
     if (!f) return;
     fprintf(f, "highway_theme=%d\n", fretboardTheme);
     fprintf(f, "random_highway=%d\n", g_randomHighwayEachSong ? 1 : 0);
@@ -4157,7 +4158,8 @@ static void saveUserSettings() {
 }
 
 static void loadUserSettings() {
-    FILE* f = fopen("/data/GH/riff9_settings.ini", "rb");
+    FILE* f = fopen("/data/GH/riff10_settings.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff9_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff8_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff7_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff6_settings.ini", "rb");
@@ -7332,7 +7334,7 @@ int main() {
         int stageVariant = overstrumFlash ? 2 : (g.spActive ? 1 : 0);
 
         if(g_extra.get(menu::StageVideo)){
-            const uint32_t* video = g_mp4Player.stageFrame(visual);
+            const uint32_t* video = g_mp4Player.stageFrame(visual,double(g_totalFrames.load())/RATE);
             highway::composeStage(fb, g_stageCacheFb[stageVariant], video ? video : g_stageBackdrop,
                                   W, H, g_opaqueDeck, g_cachedFade);
         }else memcpy(fb,g_stageCacheFb[stageVariant],W*H*sizeof(uint32_t));

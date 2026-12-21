@@ -47,10 +47,15 @@ struct Lyrics {
         }
     }
     int index(const Chart& c,double now)const{
-        // Preserve the previous line's 850 ms hold until the next takes over.
-        auto it=std::upper_bound(c.lyrics.begin(),c.lyrics.end(),now+1.,
+        // The lower line already previews the next phrase. Keep the current
+        // words on top until the last highlight has had a chance to appear.
+        auto it=std::upper_bound(c.lyrics.begin(),c.lyrics.end(),now+.02,
             [](double t,const LyricLine& l){return t<l.time;});
-        if(it!=c.lyrics.begin() && now+.52<(it-1)->endTime+.85)--it;
+        if(it!=c.lyrics.begin()){
+            const auto& prev=*(it-1);
+            const double last=prev.words.empty()?prev.time:prev.words.back().time;
+            if(now<std::max(prev.endTime+.33,last+.15)) return int(it-c.lyrics.begin())-1;
+        }
         if(it==c.lyrics.end() || now+2.02<it->time)return -1;
         return int(it-c.lyrics.begin());
     }

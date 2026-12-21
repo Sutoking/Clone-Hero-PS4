@@ -1,22 +1,26 @@
-# Clone Hero PS4 • Riffmaster R9
+# Clone Hero PS4 • Riffmaster R10
 
-R9 fixes H.264 song videos that froze or broke up after a few seconds. Quickplay reads the full-size cover for the selected song and builds a separate grid image. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4).
+R10 prepares video frames ahead of playback, selects each frame by the song clock and keeps the current lyric visible through its last word. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4).
 
-## Install alongside R8
+## Install alongside R9
 
 1. Set the guitar's switch beside the charging port to **PS4**, insert its USB receiver and press the PS button. Check that the guitar controls the dashboard.
-2. Install `CloneHero-Riffmaster-1.63-R9.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R9**. Its title ID is `RIFM01638`. If prompted to replace an older release, cancel and check the filename.
+2. Install `CloneHero-Riffmaster-1.63-R10.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R10**. Its title ID is `RIFM01639`. If prompted to replace an older release, cancel and check the filename.
 3. On **Home**, press **Options** to open **Input Test**. A DualShock 4 works too. Set the controller down so its buttons don't affect the readings.
 4. Press each fret on both rows. Check that G, R, Y, B and O light up. Hold green and orange together, then strum once down and once up. Both counters should increase by one. Release everything and check that no fret stays lit.
 5. Press **Options** again. Open **Quickplay** with green, choose a song and difficulty, then press green to start.
 
-R8 (`RIFM01637`) can stay installed. R9 looks for its own settings and statistics first, then imports R8 or an older save if needed. Changes go to `/data/GH/riff9_settings.ini` and `/data/GH/riff9_stats.ini`. Song and background folders remain shared. Deleting a song affects both versions.
+R9 (`RIFM01638`) can stay installed. R10 looks for its own settings and statistics first, then imports R9 or an older save if needed. Changes go to `/data/GH/riff10_settings.ini` and `/data/GH/riff10_stats.ini`. Song and background folders remain shared. Deleting a song affects both versions.
 
 ## Song videos and album covers
 
 1. Place `video_1080p.mp4` or `video.mp4` beside the song's `song.ini`. The game tries `video_1080p.mp4` first. Leave the chart and audio files alone.
 2. Enable **Stage video** and **Prefer song video** in **Settings → Videos**. Restart the song. The chart audio drives playback. The MP4 audio track is ignored.
 3. Use `album.png` or `album.jpg` for the cover. Prefer a square image at least 352 pixels across. Press yellow in Quickplay to reload replaced artwork. Both layouts use a 352 × 352 detail image. Grid tiles use a separately filtered 126 × 126 image.
+
+A music video needs the same lead-in as the chart audio. If the music starts later in the chart, delay the picture by that amount when preparing the MP4. Keep global calibration for display and audio latency. The converter below only changes the video format.
+
+The decoder buffers four upcoming frames (about 133 ms at 30 fps). The renderer uses the most recent frame due at the song position and skips outdated frames after a stall. Short ambient clips repeat. A song video ending within six seconds of the song's end or later holds its final frame through the outro.
 
 For an MP4 containing VP9, AV1 or HEVC, convert from the original source first. On Linux or WSL with FFmpeg and libx264 installed, run the following command from the repository root.
 
@@ -146,7 +150,7 @@ The readers preserve authored lower difficulties. The five-fret path reads natur
 
 ## If the guitar stays silent
 
-In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R9 saves your input source for the next launch. The DualShock remains available in every mode.
+In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R10 saves your input source for the next launch. The DualShock remains available in every mode.
 
 | Method | What it tries |
 | --- | --- |
@@ -180,7 +184,7 @@ The input worker polls independently of the 512-sample audio buffer. Separate US
 
 ## Building with recorded misses
 
-The R5 recordings work unchanged in R9. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
+The R5 recordings work unchanged in R10. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
 
 After setting up the toolchain below, run the build with the folder's absolute path.
 
@@ -201,6 +205,7 @@ The checked-in masks are ready to build. To regenerate them with Python 3 and Pi
 The upstream 1.63 tag points to a tree whose build version is 1.22. This branch imports the separate [1.63 release source archive](https://github.com/rieuxmin/Clone-Hero-PS4/releases/tag/1.63) before the Riffmaster changes.
 
 - Source archive SHA-256 `dbe165cad12f55816b613c25e73bf42c0052a0b155248c7dcf876189e4840059`
+- R10 test PKG with local WAVs, SHA-256 `c77095dc87f942447420e1ee88518a35b4d25ff5acbf27f4d295da711a8a8036` (9,961,472 bytes).
 - R9 test PKG with local WAVs, SHA-256 `6053d8fda1bb55468baf4ea62c065f8f9680ac879df759c194913ac5ea3ae58d` (9,961,472 bytes).
 - R8 test PKG with local WAVs, SHA-256 `304975dcfc1c755a3ca56e0e992fa3efd9d14d6c97061ce34e3ee726e64b2f7e` (9,961,472 bytes).
 - R7 test PKG with local WAVs, SHA-256 `38a00205c8819a7c43a347b2754fe85d134fa4e4509c886c1267b80e7b214d49` (9,961,472 bytes).
@@ -218,7 +223,7 @@ export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 ./build_pkg.sh
 ./tests/run.sh
-"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R9.pkg
+"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R10.pkg
 ```
 
 Run the host tests after building so the downloaded `dr_wav.h` is present. They use OpenOrbis types and simulated device calls.
@@ -228,7 +233,7 @@ Run the host tests after building so the downloaded `dr_wav.h` is present. They 
 - **Gameplay and display** cover timing boundaries, chords, HOPOs, taps, chart and MIDI parsing, section jumps, timing statistics, highway motion at all 64 difficulty/speed combinations, menu options and screen rendering.
 - **Audio** covers all 15 cooldowns, mixed and separate tracks, gain and headroom, stereo channels, clip lengths, incompatible WAVs, whole-bank fallback, pitch and level ranges, crowd volume and guitar dip.
 
-The R9 test package passed 29 package checks. All 35 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
+The R10 test package passed 29 package checks. All 35 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
 
 ### Input references
 

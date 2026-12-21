@@ -119,13 +119,16 @@ public:
     stream_video::Converter converter;
     bool hd = true, full = false;
     int outputIdx = -1;
-    uint32_t* frameBuf[3]{};
-    std::atomic<int> reading{-1};
+    // Keep the current frame, four future frames and one spare for a seek.
+    // Absolute frame numbers distinguish the two sides of a loop boundary.
+    static constexpr int ahead=4, slots=ahead+2;
+    uint32_t* frameBuf[slots]{};
     std::vector<uint8_t> packetScratch;
-    std::atomic<int> readyBufIdx{-1};
-    std::atomic<int> decodedFrameIdx{-1};
-    std::atomic<int> targetFrameIdx{0};
-    uint64_t lastDecodedFileOffset = UINT64_MAX;
+    pthread_mutex_t displayLock=PTHREAD_MUTEX_INITIALIZER;
+    int64_t stamps[slots]{};
+    int64_t requested=-1;
+    int pinned=-1;
+    bool songSpecific=false;
     std::atomic<bool> threadRunning{false};
     std::atomic<bool> stopRequested{false};
     pthread_t decodeThread;
@@ -231,7 +234,10 @@ public:
         frameSizes.clear();
         sampleDisplayRank.clear();
         sync.clear();
-        reading.store(-1);
+        std::fill_n(stamps,slots,int64_t(-1));
+        requested=-1;
+        pinned=-1;
+        songSpecific=false;
         outputIdx = -1;
         fps = 30;
         codecFourCC[0] = 0;
@@ -240,9 +246,6 @@ public:
         avcNalLenSize = 0;
         isDecodable = false;
         hasFile = false;
-        lastDecodedFileOffset = UINT64_MAX;
-        readyBufIdx.store(-1);
-        decodedFrameIdx.store(-1);
         pthread_mutex_unlock(&fileMutex);
     }
 
@@ -787,10 +790,10 @@ public:
     bool advance(int cur,int want,uint32_t* dst) {
         const int n=int(frameOffsets.size());
         const int delta=(want-cur+n)%n;
-        if(delta>int(fps) || (want<cur && delta>n/2)) {
+        if((delta==0 && n>1) || delta>int(fps) || (want<cur && delta>n/2)) {
             auto it=std::upper_bound(sync.begin(),sync.end(),uint32_t(want));
             int key=it==sync.begin()?0:int(*--it);
-            if(want<cur || key>cur) {
+            if(want<=cur || key>cur) {
                 if(!initH264Decoder()) return false;
                 h264NextPacketIdx=key;
                 outputIdx=key-1;
@@ -799,53 +802,64 @@ public:
         return decodeNextH264DisplayFrameToBuffer(dst,want);
     }
 
-    // Single renderer pins its slot until the next request. Recheck publication
-    // in case a frame advanced between the first load and the pin.
-    const uint32_t* acquireFrame() {
-        int slot;
-        do {
-            slot=readyBufIdx.load();
-            reading.store(slot);
-        } while(slot!=readyBufIdx.load());
-        return slot<0 ? nullptr : frameBuf[slot];
+    // Hold the lock only for slot ownership. No file IO, conversion or
+    // framebuffer copying on the render thread's side of the exchange.
+    const uint32_t* present(int64_t want) {
+        pthread_mutex_lock(&displayLock);
+        requested=want;
+        int best=-1;
+        for(int i=0;i<slots;++i){
+            if(stamps[i]>=0 && stamps[i]<=want && (best<0 || stamps[i]>stamps[best]))best=i;
+        }
+        // Never flash a future frame after a backward seek. Use the stage
+        // backdrop instead of a stale image during a large forward jump.
+        if(best>=0 && want-stamps[best]>std::max(6,int(fps*.25)))best=-1;
+        pinned=best;
+        pthread_mutex_unlock(&displayLock);
+        return best<0?nullptr:frameBuf[best];
+    }
+
+    int reserve(int64_t& goal) {
+        pthread_mutex_lock(&displayLock);
+        int slot=-1;
+        if(requested>=0) {
+            bool have[ahead+1]{};
+            for(int i=0;i<slots;++i){
+                int64_t distance=stamps[i]-requested;
+                if(distance>=0 && distance<=ahead) have[distance]=true;
+                else if(i!=pinned && (slot<0 || stamps[i]<stamps[slot]))slot=i;
+            }
+            int gap=0;
+            while(gap<=ahead && have[gap])++gap;
+            if(gap>ahead)slot=-1;
+            if(slot>=0){
+                goal=requested+gap;
+                stamps[slot]=-1;
+            }
+        }
+        pthread_mutex_unlock(&displayLock);
+        return slot;
     }
 
     static void* decodeThreadFunc(void* arg) {
-        Mp4VideoPlayer* self = (Mp4VideoPlayer*)arg;
-        int writeSlot = 1;
-        while (!self->stopRequested.load()) {
-            int want = self->targetFrameIdx.load();
-            int cur = self->decodedFrameIdx.load();
-            if (want != cur && !self->frameOffsets.empty()) {
-                int activeSlot = self->readyBufIdx.load();
-                int pinned = self->reading.load();
-                writeSlot=0;
-                while(writeSlot==activeSlot || writeSlot==pinned) ++writeSlot;
-                if (self->isH264Stream) {
-                    if (self->advance(cur,want,self->frameBuf[writeSlot])) {
-                        self->readyBufIdx.store(writeSlot);
-                        self->decodedFrameIdx.store(self->outputIdx);
-                    } else {
-                        sceKernelUsleep(1000);
-                    }
-                } else {
-                    int clamped = want % (int)self->frameOffsets.size();
-                    if (clamped < 0) clamped = 0;
-                    uint64_t wantOff = self->frameOffsets[clamped];
-                    if (wantOff == self->lastDecodedFileOffset && self->readyBufIdx.load() >= 0) {
-                        self->decodedFrameIdx.store(want);
-                        sceKernelUsleep(800);
-                    } else if (self->decodeSingleFrameToBuffer(clamped, self->frameBuf[writeSlot])) {
-                        self->lastDecodedFileOffset = wantOff;
-                        self->readyBufIdx.store(writeSlot);
-                        self->decodedFrameIdx.store(want);
-                    } else {
-                        sceKernelUsleep(1000);
-                    }
-                }
-            } else {
-                sceKernelUsleep(800);
-            }
+        auto& p=*static_cast<Mp4VideoPlayer*>(arg);
+        int cursor=0;
+        const int n=int(p.frameOffsets.size());
+        while(!p.stopRequested.load()){
+            int64_t goal=0;
+            int slot=p.reserve(goal);
+            if(slot<0){sceKernelUsleep(1000);continue;}
+            int sample=int(goal%n);
+            bool ok=p.isH264Stream ? p.advance(cursor,sample,p.frameBuf[slot])
+                                   : p.decodeSingleFrameToBuffer(sample,p.frameBuf[slot]);
+            if(!ok){sceKernelUsleep(2000);continue;}
+            cursor=p.isH264Stream?p.outputIdx:sample;
+            // advance() bounds each catch-up pass. Never publish a partial
+            // seek as the requested frame. Check the audio target again.
+            if(cursor!=sample)continue;
+            pthread_mutex_lock(&p.displayLock);
+            p.stamps[slot]=goal;
+            pthread_mutex_unlock(&p.displayLock);
         }
         return nullptr;
     }
@@ -854,7 +868,7 @@ public:
         close();
         stopRequested.store(false);
         initBuffers();
-        if (!frameBuf[0] || !frameBuf[1] || !frameBuf[2]) {
+        for(auto* frame:frameBuf) if(!frame) {
             statusMsg = "MP4 ERR: Out of memory allocating 1080p framebuffers";
             return false;
         }
@@ -886,10 +900,7 @@ public:
         if (isH264Stream) {
             if (initH264Decoder() && decodeNextH264DisplayFrameToBuffer(frameBuf[0])) {
                 isDecodable = true;
-                lastDecodedFileOffset = frameOffsets[0];
-                readyBufIdx.store(0);
-                decodedFrameIdx.store(0);
-                targetFrameIdx.store(0);
+                stamps[0]=0;
                 stopRequested.store(false);
                 char buf[256];
                 snprintf(buf, sizeof(buf), "MP4 H264: %s (%dx%d @ %dfps)",
@@ -909,10 +920,7 @@ public:
             if (decodeSingleFrameToBuffer(0, frameBuf[0]) ||
                 (probeIdx > 0 && decodeSingleFrameToBuffer(probeIdx, frameBuf[0]))) {
                 isDecodable = true;
-                lastDecodedFileOffset = frameOffsets[0];
-                readyBufIdx.store(0);
-                decodedFrameIdx.store(0);
-                targetFrameIdx.store(0);
+                stamps[0]=0;
                 stopRequested.store(false);
                 char buf[256];
                 snprintf(buf, sizeof(buf), "MP4 1080P: %s (%dx%d @ %dfps)",
@@ -942,31 +950,20 @@ public:
         return false;
     }
 
-    // Request playback and let the shared road compositor use the latest frame.
-    const uint32_t* stageFrame(double songNowSec) {
+    const uint32_t* stageFrame(double songNowSec,double songLength=0) {
         if (!isDecodable || frameOffsets.empty()) return nullptr;
-
-        int fIdx = (int)(songNowSec * fps);
-        if (fIdx < 0) fIdx = 0;
-        if (fIdx >= (int)frameOffsets.size()) {
-            fIdx = fIdx % (int)frameOffsets.size();
-        }
-        targetFrameIdx.store(fIdx);
-
-        return acquireFrame();
+        // Audio position is authoritative. A slow frame never delays the
+        // next request. Short ambient loops continue across long songs.
+        int64_t frame=int64_t(std::max(0.,songNowSec)*fps+1e-6);
+        if(songSpecific && songLength>0 && durationSec>=songLength-6.)
+            frame=std::min(frame,int64_t(frameOffsets.size())-1);
+        return present(frame);
     }
 
-    // Stream live 1920x1080 MP4 video behind Title Screen / Song Selector with fast SWAR 2-channel tinting
     bool updateAndBlitMenuBackdrop(double menuTimeSec, uint32_t* dst1080p,
                                    uint32_t tintTopCol, uint32_t tintBotCol, int tintAlpha256 = 136) {
-        if (!isDecodable || !dst1080p || frameOffsets.empty()) return false;
-
-        int fIdx = (int)(menuTimeSec * fps);
-        if (fIdx < 0) fIdx = 0;
-        fIdx = fIdx % (int)frameOffsets.size();
-        targetFrameIdx.store(fIdx);
-
-        const uint32_t* src1080p = acquireFrame();
+        if (!dst1080p) return false;
+        const uint32_t* src1080p = stageFrame(menuTimeSec);
         if (!src1080p) return false;
 
         if (tintAlpha256 <= 0) {
@@ -1321,6 +1318,7 @@ static bool openSongOrDefaultVideo(Mp4VideoPlayer& player, const std::string& so
 
         for (const std::string& cand : songCandidates) {
             if (player.open(cand)) {
+                player.songSpecific=true;
                 return true;
             }
             if (!player.statusMsg.empty()) lastFailedStatus = player.statusMsg;
