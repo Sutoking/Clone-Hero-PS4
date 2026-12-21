@@ -43,7 +43,7 @@ extern "C" int sceSystemServiceLoadExec(const char* path, char* const argv[]);
 #include "font_hd.h"
 
 #define STB_IMAGE_IMPLEMENTATION
-#include "stb_image.h"
+#include "cover_cache.h"
 #include "mp4_player.h"
 #include "ps4_audio_decoder.h"
 #include "miss_wav.h"
@@ -3060,7 +3060,8 @@ static int64_t g_playSeqCounter = 1;
 
 static void loadSongPlayStats() {
     g_songStatsMap.clear();
-    FILE* f = fopen("/data/GH/riff8_stats.ini", "rb");
+    FILE* f = fopen("/data/GH/riff9_stats.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff8_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff7_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff6_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff5_stats.ini", "rb");
@@ -3098,7 +3099,7 @@ static void loadSongPlayStats() {
 
 static void saveSongPlayStats() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff8_stats.ini", "wb");
+    FILE* f = fopen("/data/GH/riff9_stats.ini", "wb");
     if (!f) return;
     for (const auto& kv : g_songStatsMap) {
         if (kv.second.playCount > 0 || kv.second.lastPlayedSeq > 0 || kv.second.bestScore > 0) {
@@ -3430,199 +3431,7 @@ static bool songFolderHasOwnMp4(const std::string& songDir) {
     return !mp4s.empty();
 }
 
-// Bilinear-filtered Album Art Cache matching exact 360x360 showcase box resolution
-static const int ALBUM_BOX_W = 360;
-static const int ALBUM_BOX_H = 360;
-static std::string g_cachedAlbumArtPath = "__none__";
-static bool g_cachedAlbumArtValid = false;
-static uint32_t g_cachedAlbumArtPixels[ALBUM_BOX_W * ALBUM_BOX_H];
-
-static bool getCachedAlbumArt(const std::string& path) {
-    if (path == g_cachedAlbumArtPath) return g_cachedAlbumArtValid;
-    g_cachedAlbumArtPath = path;
-    g_cachedAlbumArtValid = false;
-    if (path.empty()) return false;
-
-    int imgW = 0, imgH = 0, imgCh = 0;
-    unsigned char* data = stbi_load(path.c_str(), &imgW, &imgH, &imgCh, 4);
-    if (!data || imgW <= 0 || imgH <= 0) {
-        if (data) stbi_image_free(data);
-        return false;
-    }
-
-    int cropSize = std::min(imgW, imgH);
-    int cropX0 = (imgW - cropSize) / 2;
-    int cropY0 = (imgH - cropSize) / 2;
-
-    for (int y = 0; y < ALBUM_BOX_H; y++) {
-        float fy = cropY0 + ((y + 0.5f) * (float)cropSize) / (float)ALBUM_BOX_H - 0.5f;
-        int y0 = std::clamp((int)std::floor(fy), 0, imgH - 1);
-        int y1 = std::clamp(y0 + 1, 0, imgH - 1);
-        int wy = (int)((fy - (float)std::floor(fy)) * 256.0f);
-
-        for (int x = 0; x < ALBUM_BOX_W; x++) {
-            float fx = cropX0 + ((x + 0.5f) * (float)cropSize) / (float)ALBUM_BOX_W - 0.5f;
-            int x0 = std::clamp((int)std::floor(fx), 0, imgW - 1);
-            int x1 = std::clamp(x0 + 1, 0, imgW - 1);
-            int wx = (int)((fx - (float)std::floor(fx)) * 256.0f);
-
-            const uint8_t* p00 = data + ((size_t)y0 * imgW + x0) * 4;
-            const uint8_t* p10 = data + ((size_t)y0 * imgW + x1) * 4;
-            const uint8_t* p01 = data + ((size_t)y1 * imgW + x0) * 4;
-            const uint8_t* p11 = data + ((size_t)y1 * imgW + x1) * 4;
-
-            uint32_t topCol = lerpCol(C(p00[0], p00[1], p00[2]), C(p10[0], p10[1], p10[2]), wx);
-            uint32_t botCol = lerpCol(C(p01[0], p01[1], p01[2]), C(p11[0], p11[1], p11[2]), wx);
-            g_cachedAlbumArtPixels[y * ALBUM_BOX_W + x] = lerpCol(topCol, botCol, wy);
-        }
-    }
-
-    stbi_image_free(data);
-    g_cachedAlbumArtValid = true;
-    return true;
-}
-
-// ============================================================================
-// MULTI-SLOT 136x136 ALBUM COVER THUMBNAIL LRU CACHE FOR NETFLIX/STREMIO TILES
-// Caches up to 24 decoded album covers in RAM for instant 60fps 4x3 tile grid
-// scrolling, plus a vibrant color-keyed procedural cover fallback!
-// ============================================================================
-static const int TILE_ART_SZ = 136;
-static const int TILE_CACHE_SLOTS = 36;
-
-struct TileArtCacheSlot {
-    std::string path;
-    bool valid = false;
-    uint64_t lastUsedTick = 0;
-    uint32_t pixels[TILE_ART_SZ * TILE_ART_SZ];
-};
-
-static TileArtCacheSlot g_tileArtCache[TILE_CACHE_SLOTS];
-static uint64_t g_tileArtUseCounter = 1;
-static uint64_t g_lastTileArtDecodeFrame = UINT64_MAX;
-
-static const TileArtCacheSlot* getOrLoadTileAlbumArt(const std::string& path) {
-    if (path.empty()) return nullptr;
-    g_tileArtUseCounter++;
-
-    // 1. Check existing cache slots
-    for (int i = 0; i < TILE_CACHE_SLOTS; i++) {
-        if (g_tileArtCache[i].path == path) {
-            g_tileArtCache[i].lastUsedTick = g_tileArtUseCounter;
-            return g_tileArtCache[i].valid ? &g_tileArtCache[i] : nullptr;
-        }
-    }
-
-    // Throttle synchronous disk image decoding to at most 1 cover per frame so menu scrolling stays locked at 60fps!
-    if (g_lastTileArtDecodeFrame == g_frameId) {
-        return nullptr;
-    }
-    g_lastTileArtDecodeFrame = g_frameId;
-
-    // 2. Pick empty or LRU slot
-    int victim = 0;
-    uint64_t oldest = UINT64_MAX;
-    for (int i = 0; i < TILE_CACHE_SLOTS; i++) {
-        if (g_tileArtCache[i].path.empty()) {
-            victim = i;
-            break;
-        }
-        if (g_tileArtCache[i].lastUsedTick < oldest) {
-            oldest = g_tileArtCache[i].lastUsedTick;
-            victim = i;
-        }
-    }
-
-    TileArtCacheSlot& slot = g_tileArtCache[victim];
-    slot.path = path;
-    slot.valid = false;
-    slot.lastUsedTick = g_tileArtUseCounter;
-
-    int imgW = 0, imgH = 0, imgCh = 0;
-    unsigned char* data = stbi_load(path.c_str(), &imgW, &imgH, &imgCh, 4);
-    if (!data || imgW <= 0 || imgH <= 0) {
-        if (data) stbi_image_free(data);
-        return nullptr;
-    }
-
-    int cropSize = std::min(imgW, imgH);
-    int cropX0 = (imgW - cropSize) / 2;
-    int cropY0 = (imgH - cropSize) / 2;
-
-    for (int y = 0; y < TILE_ART_SZ; y++) {
-        float fy = cropY0 + ((y + 0.5f) * (float)cropSize) / (float)TILE_ART_SZ - 0.5f;
-        int y0 = std::clamp((int)std::floor(fy), 0, imgH - 1);
-        int y1 = std::clamp(y0 + 1, 0, imgH - 1);
-        int wy = (int)((fy - (float)std::floor(fy)) * 256.0f);
-
-        for (int x = 0; x < TILE_ART_SZ; x++) {
-            float fx = cropX0 + ((x + 0.5f) * (float)cropSize) / (float)TILE_ART_SZ - 0.5f;
-            int x0 = std::clamp((int)std::floor(fx), 0, imgW - 1);
-            int x1 = std::clamp(x0 + 1, 0, imgW - 1);
-            int wx = (int)((fx - (float)std::floor(fx)) * 256.0f);
-
-            const uint8_t* p00 = data + ((size_t)y0 * imgW + x0) * 4;
-            const uint8_t* p10 = data + ((size_t)y0 * imgW + x1) * 4;
-            const uint8_t* p01 = data + ((size_t)y1 * imgW + x0) * 4;
-            const uint8_t* p11 = data + ((size_t)y1 * imgW + x1) * 4;
-
-            uint32_t topCol = lerpCol(C(p00[0], p00[1], p00[2]), C(p10[0], p10[1], p10[2]), wx);
-            uint32_t botCol = lerpCol(C(p01[0], p01[1], p01[2]), C(p11[0], p11[1], p11[2]), wx);
-            slot.pixels[y * TILE_ART_SZ + x] = lerpCol(topCol, botCol, wy);
-        }
-    }
-
-    stbi_image_free(data);
-    slot.valid = true;
-    return &slot;
-}
-
-static void drawSongTileAlbumCover(uint32_t* fb, int dstX, int dstY, const SongEntry& se, bool isFocused) {
-    const TileArtCacheSlot* art = getOrLoadTileAlbumArt(se.albumArtPath);
-    if (art && art->valid) {
-        for (int row = 0; row < TILE_ART_SZ; row++) {
-            int py = dstY + row;
-            if ((unsigned)py >= (unsigned)H) continue;
-            memcpy(fb + (size_t)py * W + dstX,
-                   art->pixels + (size_t)row * TILE_ART_SZ,
-                   (size_t)TILE_ART_SZ * 4);
-        }
-    } else {
-        // Vibrant deterministic procedural album cover art when song has no album.jpg/png
-        uint32_t hash = 2166136261u;
-        for (char c : se.artist) hash = (hash ^ (uint8_t)c) * 16777619u;
-        for (char c : se.title)  hash = (hash ^ (uint8_t)c) * 16777619u;
-        int hue1 = (int)(hash % 360u);
-        int hue2 = (hue1 + 48) % 360;
-        uint32_t topC = hsvToRgbCol(hue1, 78, 44);
-        uint32_t botC = hsvToRgbCol(hue2, 88, 18);
-        uint32_t accC = hsvToRgbCol((hue1 + 25) % 360, 92, 96);
-
-        gradRectV(fb, dstX, dstY, TILE_ART_SZ, TILE_ART_SZ, topC, botC);
-
-        float vcx = (float)(dstX + TILE_ART_SZ / 2);
-        float vcy = (float)(dstY + TILE_ART_SZ / 2);
-        fillEllipseAA(fb, vcx, vcy, 50.0f, 50.0f, C(10, 14, 22));
-        fillEllipseAA(fb, vcx, vcy, 46.0f, 46.0f, C(26, 34, 50));
-        fillEllipseAA(fb, vcx, vcy, 34.0f, 34.0f, C(14, 20, 32));
-        fillEllipseAA(fb, vcx, vcy, 17.5f, 17.5f, accC);
-        fillEllipseAA(fb, vcx, vcy, 14.0f, 14.0f, C(15, 23, 42));
-        fillEllipseAA(fb, vcx, vcy, 4.5f, 4.5f, C(241, 245, 249));
-
-        // Initials or micro-header on procedural cover
-        char initBuf[4] = { 'G', 'H', '\0', '\0' };
-        if (!se.artist.empty()) initBuf[0] = (char)std::toupper((unsigned char)se.artist[0]);
-        if (!se.title.empty())  initBuf[1] = (char)std::toupper((unsigned char)se.title[0]);
-        drawTextCentered(fb, dstX + TILE_ART_SZ / 2, dstY + 8, 1, initBuf, C(255, 255, 255));
-    }
-
-    // Crisp 3D inner gloss rim around the 136x136 album art square
-    uint32_t rimCol = isFocused ? C(255, 255, 255) : g_themeTrimPrimary;
-    hline(fb, dstX, dstX + TILE_ART_SZ - 1, dstY, 1, rimCol);
-    hline(fb, dstX, dstX + TILE_ART_SZ - 1, dstY + TILE_ART_SZ - 1, 1, C(8, 12, 22));
-    vline(fb, dstX, dstY, dstY + TILE_ART_SZ - 1, 1, rimCol);
-    vline(fb, dstX + TILE_ART_SZ - 1, dstY, dstY + TILE_ART_SZ - 1, 1, C(8, 12, 22));
-}
+static covers::Cache g_covers;
 
 static bool loadAnySongChartInDir(const SongEntry& se, int diffIdx, Chart& out, std::string* usedTrack = nullptr) {
     const std::string ini = se.iniPath();
@@ -4316,7 +4125,7 @@ static void applyTiming(Game& game, int diff) {
 }
 static void saveUserSettings() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff8_settings.ini", "wb");
+    FILE* f = fopen("/data/GH/riff9_settings.ini", "wb");
     if (!f) return;
     fprintf(f, "highway_theme=%d\n", fretboardTheme);
     fprintf(f, "random_highway=%d\n", g_randomHighwayEachSong ? 1 : 0);
@@ -4348,7 +4157,8 @@ static void saveUserSettings() {
 }
 
 static void loadUserSettings() {
-    FILE* f = fopen("/data/GH/riff8_settings.ini", "rb");
+    FILE* f = fopen("/data/GH/riff9_settings.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff8_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff7_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff6_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff5_settings.ini", "rb");
@@ -4998,6 +4808,7 @@ int main() {
             }
         };
         auto refreshSongs=[&](){
+            g_covers.clear();
             markedSongs.clear();
             selectedSong=selectedChapterIdx=0;
             g_catalogDirty.store(false);
@@ -5192,6 +5003,7 @@ int main() {
                         sceAudioOutClose(g_audio);
                         g_audio = -1;
                     }
+                    g_covers.finish();
                     g_input.finish();
                     sceSystemServiceLoadExec("exit", nullptr);
                     return 0;
@@ -7229,22 +7041,23 @@ int main() {
             b.sort = g_songSortMode;
             const int page = b.grid ? 12 : 8;
             b.first = selectedSong / page * page;
-            auto fill = [&](stage::Song& song, const SongEntry& se) {
+            g_covers.beginFrame();
+            auto fill = [&](stage::Song& song, const SongEntry& se, bool detail=false) {
                 song.name = se.title;
                 song.artist = se.artist;
                 song.length = se.lengthStr;
                 song.score = se.bestScore;
                 song.fc = se.isFullCombo;
                 song.marked = !se.isChapterEntry && markedSongs.count(se.iniPath());
-                if (const auto* art = getOrLoadTileAlbumArt(se.albumArtPath)) {
-                    song.cover = art->pixels;
-                    song.size = TILE_ART_SZ;
+                if(detail || b.grid) {
+                    song.cover = g_covers.get(se.albumArtPath,detail);
+                    song.size = detail ? covers::detail : covers::tile;
                 }
             };
             if (b.total) {
                 b.group = getSongAlphaBucket(catalog[selectedSong]);
                 for (const auto& se : catalog) ++b.buckets[getSongAlphaBucket(se)];
-                fill(b.pick, catalog[selectedSong]);
+                fill(b.pick, catalog[selectedSong], true);
                 for (int i = 0; i < page && b.first + i < b.total; ++i) fill(b.list[i], catalog[b.first + i]);
             }
             backdrop();

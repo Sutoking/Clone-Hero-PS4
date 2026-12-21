@@ -1,16 +1,30 @@
-# Clone Hero PS4 • Riffmaster R8
+# Clone Hero PS4 • Riffmaster R9
 
-R8 fixes a held main fret moving to the solo row when another color is pressed. Input Test shows the fret data source and live whammy and tilt values. AUTO can now try the receiver even if the PS4 identifies a guitar but supplies empty fields. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4). The new input paths still need a console playthrough.
+R9 fixes H.264 song videos that froze or broke up after a few seconds. Quickplay reads the full-size cover for the selected song and builds a separate grid image. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4).
 
-## Install alongside R7
+## Install alongside R8
 
 1. Set the guitar's switch beside the charging port to **PS4**, insert its USB receiver and press the PS button. Check that the guitar controls the dashboard.
-2. Install `CloneHero-Riffmaster-1.63-R8.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R8**. Its title ID is `RIFM01637`. If prompted to replace an older release, cancel and check the filename.
+2. Install `CloneHero-Riffmaster-1.63-R9.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R9**. Its title ID is `RIFM01638`. If prompted to replace an older release, cancel and check the filename.
 3. On **Home**, press **Options** to open **Input Test**. A DualShock 4 works too. Set the controller down so its buttons don't affect the readings.
 4. Press each fret on both rows. Check that G, R, Y, B and O light up. Hold green and orange together, then strum once down and once up. Both counters should increase by one. Release everything and check that no fret stays lit.
 5. Press **Options** again. Open **Quickplay** with green, choose a song and difficulty, then press green to start.
 
-R7 (`RIFM01636`) can stay installed. R8 looks for its own settings and statistics first, then imports R7 or an older save if needed. Changes go to `/data/GH/riff8_settings.ini` and `/data/GH/riff8_stats.ini`. Song and background folders remain shared. Deleting a song affects both versions.
+R8 (`RIFM01637`) can stay installed. R9 looks for its own settings and statistics first, then imports R8 or an older save if needed. Changes go to `/data/GH/riff9_settings.ini` and `/data/GH/riff9_stats.ini`. Song and background folders remain shared. Deleting a song affects both versions.
+
+## Song videos and album covers
+
+1. Place `video_1080p.mp4` or `video.mp4` beside the song's `song.ini`. The game tries `video_1080p.mp4` first. Leave the chart and audio files alone.
+2. Enable **Stage video** and **Prefer song video** in **Settings → Videos**. Restart the song. The chart audio drives playback. The MP4 audio track is ignored.
+3. Use `album.png` or `album.jpg` for the cover. Prefer a square image at least 352 pixels across. Press yellow in Quickplay to reload replaced artwork. Both layouts use a 352 × 352 detail image. Grid tiles use a separately filtered 126 × 126 image.
+
+For an MP4 containing VP9, AV1 or HEVC, convert from the original source first. On Linux or WSL with FFmpeg and libx264 installed, run the following command from the repository root.
+
+```bash
+bash prepare_song_video.sh "/path/to/source.mp4" "/path/to/song/video_1080p.mp4"
+```
+
+The helper produces a silent H.264 MP4 at up to 1920 × 1080, 30 fps. It keeps the original and refuses to overwrite an existing output. Choose an 8-bit 4:2:0 constant-rate file with a standard MP4 sample table. The software decoder can take higher frame rates, but throughput on PS4 depends on the clip. A 720p source cannot supply native 1080p detail.
 
 ## First run
 
@@ -132,7 +146,7 @@ The readers preserve authored lower difficulties. The five-fret path reads natur
 
 ## If the guitar stays silent
 
-In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R8 saves your input source for the next launch. The DualShock remains available in every mode.
+In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R9 saves your input source for the next launch. The DualShock remains available in every mode.
 
 | Method | What it tries |
 | --- | --- |
@@ -166,7 +180,7 @@ The input worker polls independently of the 512-sample audio buffer. Separate US
 
 ## Building with recorded misses
 
-The R5 recordings work unchanged in R8. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
+The R5 recordings work unchanged in R9. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
 
 After setting up the toolchain below, run the build with the folder's absolute path.
 
@@ -187,6 +201,7 @@ The checked-in masks are ready to build. To regenerate them with Python 3 and Pi
 The upstream 1.63 tag points to a tree whose build version is 1.22. This branch imports the separate [1.63 release source archive](https://github.com/rieuxmin/Clone-Hero-PS4/releases/tag/1.63) before the Riffmaster changes.
 
 - Source archive SHA-256 `dbe165cad12f55816b613c25e73bf42c0052a0b155248c7dcf876189e4840059`
+- R9 test PKG with local WAVs, SHA-256 `6053d8fda1bb55468baf4ea62c065f8f9680ac879df759c194913ac5ea3ae58d` (9,961,472 bytes).
 - R8 test PKG with local WAVs, SHA-256 `304975dcfc1c755a3ca56e0e992fa3efd9d14d6c97061ce34e3ee726e64b2f7e` (9,961,472 bytes).
 - R7 test PKG with local WAVs, SHA-256 `38a00205c8819a7c43a347b2754fe85d134fa4e4509c886c1267b80e7b214d49` (9,961,472 bytes).
 - R6 test PKG with local WAVs, SHA-256 `c1b2f9588a19638861a0672499c589f8b77bd25fe0451339a97c7dcb2cbcfa14` (9,830,400 bytes).
@@ -203,7 +218,7 @@ export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 ./build_pkg.sh
 ./tests/run.sh
-"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R8.pkg
+"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R9.pkg
 ```
 
 Run the host tests after building so the downloaded `dr_wav.h` is present. They use OpenOrbis types and simulated device calls.
@@ -213,7 +228,7 @@ Run the host tests after building so the downloaded `dr_wav.h` is present. They 
 - **Gameplay and display** cover timing boundaries, chords, HOPOs, taps, chart and MIDI parsing, section jumps, timing statistics, highway motion at all 64 difficulty/speed combinations, menu options and screen rendering.
 - **Audio** covers all 15 cooldowns, mixed and separate tracks, gain and headroom, stereo channels, clip lengths, incompatible WAVs, whole-bank fallback, pitch and level ranges, crowd volume and guitar dip.
 
-The R8 test package passed 29 package checks. All 35 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
+The R9 test package passed 29 package checks. All 35 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
 
 ### Input references
 
@@ -234,6 +249,16 @@ The upstream game remains under GPLv3. See [LICENSE](LICENSE). This fork changes
 ./upload_songs_to_ps4.sh 192.168.1.145 /path/to/my_songs
 ```
 
+## Testing playback
+
+After the package build, use the same decoder sources to replay a local constant-rate H.264 song video longer than 100 frames on a Linux x86-64 host.
+
+```bash
+bash tests/playback.sh "/path/to/song/video_1080p.mp4"
+```
+
+The replay checks video timing during jumps, the lifetime of a frame held by the renderer, frame order and looping. On a console, check a practice jump and compare the frame-time display with stage video on and off. Host timing cannot predict console frame rates.
+
 ## Video backgrounds
 
 To fetch and encode the upstream set of NASA and ESA/Hubble videos at 1920×1080 and 60 fps, run the included downloader.
@@ -245,5 +270,5 @@ bash download_space_backgrounds.sh
 To convert your own videos, run the converter and upload the resulting MP4 files to `/data/GH_backgrounds/` over FTP. Open **Settings → Videos** to rescan, preview and select them.
 
 ```bash
-./convert_video_backgrounds.sh /path/to/input_videos /path/to/output_videos
+./convert_video_backgrounds.sh /path/to/input_videos
 ```

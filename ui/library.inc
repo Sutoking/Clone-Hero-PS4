@@ -3,6 +3,11 @@
         if (song.cover && song.size > 0) {
             // Sample the cached square at pixel centres, including its outermost texels.
             const int n = song.size;
+            if (n == w) {
+                for (int i=0;i<w;i++)
+                    std::memcpy(fb+(y+i)*1920+x,song.cover+i*w,w*sizeof(Color));
+                return;
+            }
             auto sample = [n, w](int i) {
                 int u = (i * 2 + 1) * n * 128 / w - 128;
                 return u < 0 ? 0 : u >= n * 256 ? n * 256 - 1 : u;

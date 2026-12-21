@@ -1,14 +1,6 @@
 #pragma once
-// ============================================================================
-// PS4 Native 1080p MP4 (ISO BMFF) Direct Video Streamer & Background Decoder
-// Streams and decodes Full HD 1920x1080 .mp4 files directly from
-// /data/GH/<song>/*.mp4, /data/GH_backgrounds/*.mp4, or USB at locked 60 FPS!
-//   - Native 1920x1080 Full HD frame buffers (zero 640x360 / 480x270 pixelation!)
-//   - Supports both 1080p MJPEG MP4 streams and uncompressed raw 1080p frames
-//   - Pre-allocated packet buffer & 256KB I/O read cache (zero per-frame malloc)
-//   - Dedicated background pthread decoder (keeps main render loop & audio locked)
-// ============================================================================
-
+// File-backed MP4 player. Decode on a worker and present on the song clock.
+#include "stream_video.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -110,7 +102,7 @@ public:
     bool isDecodable = false;
     bool hasFile = false;
     bool isH264Stream = false;
-    uint8_t avcNalLenSize = 4;
+    uint8_t avcNalLenSize = 0;
     std::vector<uint8_t> avcCAnnexBHeader;
     std::vector<uint8_t> h264AnnexBScratch;
     int h264NextPacketIdx = 0;
@@ -123,8 +115,12 @@ public:
     std::vector<uint32_t> frameSizes;
     std::vector<uint32_t> sampleDisplayRank;
 
-    // Double-buffered Full HD 1920x1080 0xFFRRGGBB frames decoded on background thread
-    uint32_t* frameBuf[2] = {nullptr, nullptr};
+    std::vector<uint32_t> sync;
+    stream_video::Converter converter;
+    bool hd = true, full = false;
+    int outputIdx = -1;
+    uint32_t* frameBuf[3]{};
+    std::atomic<int> reading{-1};
     std::vector<uint8_t> packetScratch;
     std::atomic<int> readyBufIdx{-1};
     std::atomic<int> decodedFrameIdx{-1};
@@ -151,8 +147,7 @@ public:
     }
 
     void initBuffers() {
-        if (!frameBuf[0]) frameBuf[0] = allocFrame1080p();
-        if (!frameBuf[1]) frameBuf[1] = allocFrame1080p();
+        for (auto& frame : frameBuf) if (!frame) frame = allocFrame1080p();
         if (packetScratch.capacity() < 2 * 1024 * 1024) {
             packetScratch.reserve(2 * 1024 * 1024);
         }
@@ -235,9 +230,14 @@ public:
         frameOffsets.clear();
         frameSizes.clear();
         sampleDisplayRank.clear();
+        sync.clear();
+        reading.store(-1);
+        outputIdx = -1;
+        fps = 30;
+        codecFourCC[0] = 0;
         avcCAnnexBHeader.clear();
         isH264Stream = false;
-        avcNalLenSize = 4;
+        avcNalLenSize = 0;
         isDecodable = false;
         hasFile = false;
         lastDecodedFileOffset = UINT64_MAX;
@@ -252,8 +252,11 @@ public:
         uint64_t durationTicks = 0;
         char fourcc[5] = {0, 0, 0, 0, 0};
         int w = 0, h = 0;
-        uint8_t avcNalLenSize = 4;
+        uint8_t avcNalLenSize = 0;
         std::vector<uint8_t> avcCAnnexB;
+        std::vector<uint32_t> sync;
+        int matrix = -1;
+        bool full = false;
         uint64_t sttsTotalSamples = 0;
         uint64_t sttsTotalDelta = 0;
         std::vector<uint32_t> sampleSizes;
@@ -264,7 +267,8 @@ public:
         std::vector<std::pair<uint32_t, int32_t>> cttsEntries;
     };
 
-    void parseBoxes(uint64_t startOff, uint64_t endOff, TrakParseState* curTrak) {
+    void parseBoxes(uint64_t startOff, uint64_t endOff, TrakParseState* curTrak, unsigned depth = 0) {
+        if (depth > 12) return;
         uint64_t pos = startOff;
         while (pos + 8 <= endOff) {
             if (fseek(fp, (long)pos, SEEK_SET) != 0) break;
@@ -283,17 +287,17 @@ public:
                 boxSize = endOff - pos;
             }
 
-            if (boxSize < hdrLen || pos + boxSize > endOff) break;
+            if (boxSize < hdrLen || boxSize > endOff - pos) break;
             uint64_t payloadOff = pos + hdrLen;
             uint64_t payloadSize = boxSize - hdrLen;
 
             if (strcmp(type, "moov") == 0 || strcmp(type, "mdia") == 0 ||
                 strcmp(type, "minf") == 0 || strcmp(type, "stbl") == 0) {
-                parseBoxes(payloadOff, pos + boxSize, curTrak);
+                parseBoxes(payloadOff, pos + boxSize, curTrak, depth+1);
             } else if (strcmp(type, "trak") == 0) {
                 TrakParseState trakState;
-                parseBoxes(payloadOff, pos + boxSize, &trakState);
-                if (trakState.isVideo && trakState.sampleCount > 0 && !trakState.chunkOffsets.empty()) {
+                parseBoxes(payloadOff, pos + boxSize, &trakState, depth+1);
+                if (trakState.isVideo && trakState.sampleCount > 0 && trakState.sampleCount < 2000000 && !trakState.chunkOffsets.empty()) {
                     // Never allow a secondary 1-frame cover-art / thumbnail video track to overwrite the main video track!
                     if (frameOffsets.empty() || trakState.sampleCount > frameOffsets.size()) {
                         buildSampleTable(trakState);
@@ -330,6 +334,18 @@ public:
                         curTrak->fourcc[4] = '\0';
                         curTrak->w = readBE16(buf.data() + 40);
                         curTrak->h = readBE16(buf.data() + 42);
+                        // VisualSampleEntry has a 78-byte body after its size and type.
+                        // Read the container's color matrix and range when specified.
+                        for (size_t k=94;k+8<=buf.size();) {
+                            unsigned size=readBE32(buf.data()+k);
+                            if(size<8 || size>buf.size()-k) break;
+                            if(size>=18 && !memcmp(buf.data()+k+4,"colr",4) &&
+                               (!memcmp(buf.data()+k+8,"nclx",4) || !memcmp(buf.data()+k+8,"nclc",4))){
+                                curTrak->matrix=readBE16(buf.data()+k+16);
+                                curTrak->full=size>=19 && buf[k+11]=='x' && (buf[k+18]&128);
+                            }
+                            k+=size;
+                        }
                         // Parse 'avcC' box if present inside 'avc1'/'avc3' sample description
                         for (size_t k = 44; k + 15 < buf.size(); k++) {
                             if (buf[k + 4] == 'a' && buf[k + 5] == 'v' && buf[k + 6] == 'c' && buf[k + 7] == 'C') {
@@ -365,6 +381,19 @@ public:
                                     }
                                 }
                                 break;
+                            }
+                        }
+                    }
+                } else if (strcmp(type, "stss") == 0 && payloadSize >= 8) {
+                    uint8_t b[8];
+                    fseek(fp, (long)payloadOff, SEEK_SET);
+                    if (fread(b,1,8,fp)==8) {
+                        auto n=readBE32(b+4);
+                        if(n<2000000 && n<=(payloadSize-8)/4) {
+                            while(n-- && fread(b,1,4,fp)==4) {
+                                auto index=readBE32(b);
+                                if(index && (curTrak->sync.empty() || index-1>curTrak->sync.back()))
+                                    curTrak->sync.push_back(index-1);
                             }
                         }
                     }
@@ -469,6 +498,9 @@ public:
         memcpy(codecFourCC, t.fourcc, 5);
         width = t.w > 0 ? t.w : 1920;
         height = t.h > 0 ? t.h : 1080;
+        sync = t.sync;
+        hd = t.matrix==1 || ((t.matrix==-1 || t.matrix==2) && height>=720);
+        full = t.full;
         avcNalLenSize = t.avcNalLenSize;
         avcCAnnexBHeader = t.avcCAnnexB;
         isH264Stream = (strcmp(codecFourCC, "h264") == 0 || strcmp(codecFourCC, "avc1") == 0 ||
@@ -548,127 +580,15 @@ public:
         durationSec = frameOffsets.empty() ? 0.0 : ((double)frameOffsets.size() / fps);
     }
 
-    static void convertYuv420pTo1080p(const uint8_t* yPlane, const uint8_t* uPlane, const uint8_t* vPlane,
-                                      int srcW, int srcH, int strideY, int strideUV, uint32_t* dst1080p) {
-        if (!yPlane || !uPlane || !vPlane || !dst1080p || srcW <= 0 || srcH <= 0) return;
-
-        // Native 1920x1080 Full-HD Path with smooth horizontal 4:2:0 chroma interpolation & crisp luma micro-contrast
-        if (srcW == MP4_DEC_W && srcH == MP4_DEC_H) {
-            int uvMaxW = (MP4_DEC_W >> 1) - 1;
-            for (int y = 0; y < MP4_DEC_H; y++) {
-                const uint8_t* yRow = yPlane + (size_t)y * strideY;
-                const uint8_t* uRow = uPlane + (size_t)(y >> 1) * strideUV;
-                const uint8_t* vRow = vPlane + (size_t)(y >> 1) * strideUV;
-                uint32_t* dstRow = dst1080p + (size_t)y * MP4_DEC_W;
-                for (int x = 0; x < MP4_DEC_W; x += 2) {
-                    int cx = x >> 1;
-                    int cxNext = (cx < uvMaxW) ? (cx + 1) : cx;
-                    int u0 = (int)uRow[cx] - 128;
-                    int v0 = (int)vRow[cx] - 128;
-                    int u1 = ((u0 + ((int)uRow[cxNext] - 128)) >> 1);
-                    int v1 = ((v0 + ((int)vRow[cxNext] - 128)) >> 1);
-
-                    int y0 = (int)yRow[x];
-                    int y1 = (int)yRow[x + 1];
-
-                    int r0 = std::clamp(y0 + ((359 * v0) >> 8), 0, 255);
-                    int g0 = std::clamp(y0 - ((88 * u0 + 183 * v0) >> 8), 0, 255);
-                    int b0 = std::clamp(y0 + ((454 * u0) >> 8), 0, 255);
-                    dstRow[x] = makeDarkenedPixel((uint8_t)r0, (uint8_t)g0, (uint8_t)b0);
-
-                    int r1 = std::clamp(y1 + ((359 * v1) >> 8), 0, 255);
-                    int g1 = std::clamp(y1 - ((88 * u1 + 183 * v1) >> 8), 0, 255);
-                    int b1 = std::clamp(y1 + ((454 * u1) >> 8), 0, 255);
-                    dstRow[x + 1] = makeDarkenedPixel((uint8_t)r1, (uint8_t)g1, (uint8_t)b1);
-                }
-            }
-            return;
-        }
-
-        // Exact 4K (3840x2160 YUV420p) -> 1080p (1920x1080 RGB) 2x2 Box-Filter Downscaler
-        if (srcW == 3840 && srcH == 2160) {
-            for (int y = 0; y < MP4_DEC_H; y++) {
-                const uint8_t* yRow0 = yPlane + (size_t)(y * 2) * strideY;
-                const uint8_t* yRow1 = yRow0 + strideY;
-                const uint8_t* uRow  = uPlane + (size_t)y * strideUV;
-                const uint8_t* vRow  = vPlane + (size_t)y * strideUV;
-                uint32_t* dstRow     = dst1080p + (size_t)y * MP4_DEC_W;
-                for (int x = 0; x < MP4_DEC_W; x++) {
-                    int sx = x * 2;
-                    int yVal = ((int)yRow0[sx] + (int)yRow0[sx + 1] + (int)yRow1[sx] + (int)yRow1[sx + 1] + 2) >> 2;
-                    int u = (int)uRow[x] - 128;
-                    int v = (int)vRow[x] - 128;
-                    int r = std::clamp(yVal + ((359 * v) >> 8), 0, 255);
-                    int g = std::clamp(yVal - ((88 * u + 183 * v) >> 8), 0, 255);
-                    int b = std::clamp(yVal + ((454 * u) >> 8), 0, 255);
-                    dstRow[x] = makeDarkenedPixel((uint8_t)r, (uint8_t)g, (uint8_t)b);
-                }
-            }
-            return;
-        }
-
-        // High-Clarity 1080p Bilinear + Luma Detail-Sharpened Upscaler (Eliminates blocky/grainy 720p/540p scaling!)
-        int x0Tab[MP4_DEC_W], x1Tab[MP4_DEC_W], wxTab[MP4_DEC_W], uvXTab[MP4_DEC_W];
-        int maxSrcX = std::max(0, srcW - 1);
-        int uvMaxW  = std::max(0, (srcW >> 1) - 1);
-        for (int x = 0; x < MP4_DEC_W; x++) {
-            int fpX = (int)(((int64_t)x * (srcW - 1) << 8) / std::max(1, MP4_DEC_W - 1));
-            int ix0 = std::clamp(fpX >> 8, 0, maxSrcX);
-            x0Tab[x]  = ix0;
-            x1Tab[x]  = std::min(ix0 + 1, maxSrcX);
-            wxTab[x]  = fpX & 0xFF;
-            uvXTab[x] = std::clamp((x * (srcW >> 1)) / MP4_DEC_W, 0, uvMaxW);
-        }
-
-        int maxSrcY = std::max(0, srcH - 1);
-        int uvMaxH  = std::max(0, (srcH >> 1) - 1);
-        for (int y = 0; y < MP4_DEC_H; y++) {
-            int fpY = (int)(((int64_t)y * (srcH - 1) << 8) / std::max(1, MP4_DEC_H - 1));
-            int sy0 = std::clamp(fpY >> 8, 0, maxSrcY);
-            int sy1 = std::min(sy0 + 1, maxSrcY);
-            int wy  = fpY & 0xFF;
-            int invWy = 256 - wy;
-
-            const uint8_t* yRow0 = yPlane + (size_t)sy0 * strideY;
-            const uint8_t* yRow1 = yPlane + (size_t)sy1 * strideY;
-            int uvy = std::clamp((y * (srcH >> 1)) / MP4_DEC_H, 0, uvMaxH);
-            const uint8_t* uRow = uPlane + (size_t)uvy * strideUV;
-            const uint8_t* vRow = vPlane + (size_t)uvy * strideUV;
-            uint32_t* dstRow = dst1080p + (size_t)y * MP4_DEC_W;
-
-            for (int x = 0; x < MP4_DEC_W; x++) {
-                int ix0 = x0Tab[x];
-                int ix1 = x1Tab[x];
-                int wx  = wxTab[x];
-                int invWx = 256 - wx;
-
-                int topY = ((int)yRow0[ix0] * invWx + (int)yRow0[ix1] * wx) >> 8;
-                int botY = ((int)yRow1[ix0] * invWx + (int)yRow1[ix1] * wx) >> 8;
-                int biY  = (topY * invWy + botY * wy) >> 8;
-
-                // Subtle luma edge detail boost so upscaled streams look razor-sharp at 1080p
-                int centerY = (int)yRow0[ix0];
-                int yVal = std::clamp(biY + ((centerY - biY) >> 2), 0, 255);
-
-                int uvx = uvXTab[x];
-                int u = (int)uRow[uvx] - 128;
-                int v = (int)vRow[uvx] - 128;
-                int r = std::clamp(yVal + ((359 * v) >> 8), 0, 255);
-                int g = std::clamp(yVal - ((88 * u + 183 * v) >> 8), 0, 255);
-                int b = std::clamp(yVal + ((454 * u) >> 8), 0, 255);
-                dstRow[x] = makeDarkenedPixel((uint8_t)r, (uint8_t)g, (uint8_t)b);
-            }
-        }
-    }
-
-    bool decodeNextH264DisplayFrameToBuffer(uint32_t* dst1080p) {
+    bool decodeNextH264DisplayFrameToBuffer(uint32_t* dst1080p, int target=-1) {
 #ifdef HAVE_OPENH264
         if (!fp || !dst1080p || !h264Decoder || frameOffsets.empty()) return false;
 
         int numFrames = (int)frameOffsets.size();
-        const uint8_t trailingAud[6] = {0x00, 0x00, 0x00, 0x01, 0x09, 0xF0};
 
-        for (int attempt = 0; attempt < 32; attempt++) {
+
+        int skipped = 0;
+        for (int attempt = 0; attempt < 32 && !stopRequested.load(); ++attempt) {
             int pktIdx = h264NextPacketIdx;
             if (pktIdx < 0 || pktIdx >= numFrames) pktIdx = 0;
 
@@ -707,48 +627,8 @@ public:
             const uint8_t* auPtr = nullptr;
             int auLen = 0;
 
-            bool isAnnexB = (sz >= 4 && packetScratch[0] == 0 && packetScratch[1] == 0 &&
-                             ((packetScratch[2] == 0 && packetScratch[3] == 1) || packetScratch[2] == 1));
-            if (isAnnexB) {
-                memcpy(packetScratch.data() + sz, trailingAud, 6);
-                auPtr = packetScratch.data();
-                auLen = (int)sz + 6;
-            } else if (avcNalLenSize == 4) {
-                size_t pos = 0;
-                while (pos + 4 <= sz) {
-                    uint32_t nalLen = readBE32(packetScratch.data() + pos);
-                    packetScratch[pos + 0] = 0;
-                    packetScratch[pos + 1] = 0;
-                    packetScratch[pos + 2] = 0;
-                    packetScratch[pos + 3] = 1;
-                    if (nalLen == 0 || pos + 4 + nalLen > sz) break;
-                    pos += 4 + nalLen;
-                }
-                // Append trailing AUD (00 00 00 01 09 F0) so OpenH264 marks bAuReadyFlag=true on the current packet immediately!
-                memcpy(packetScratch.data() + sz, trailingAud, 6);
-                auPtr = packetScratch.data();
-                auLen = (int)sz + 6;
-            } else {
-                h264AnnexBScratch.clear();
-                size_t pos = 0;
-                const uint8_t sc[4] = {0, 0, 0, 1};
-                while (pos + avcNalLenSize <= sz) {
-                    uint32_t nalLen = 0;
-                    for (uint8_t b = 0; b < avcNalLenSize; b++) {
-                        nalLen = (nalLen << 8) | packetScratch[pos + b];
-                    }
-                    pos += avcNalLenSize;
-                    if (nalLen == 0 || pos + nalLen > sz) break;
-                    h264AnnexBScratch.insert(h264AnnexBScratch.end(), sc, sc + 4);
-                    h264AnnexBScratch.insert(h264AnnexBScratch.end(),
-                                             packetScratch.data() + pos,
-                                             packetScratch.data() + pos + nalLen);
-                    pos += nalLen;
-                }
-                h264AnnexBScratch.insert(h264AnnexBScratch.end(), trailingAud, trailingAud + 6);
-                auPtr = h264AnnexBScratch.data();
-                auLen = (int)h264AnnexBScratch.size();
-            }
+            if (!stream_video::prepare(packetScratch.data(),sz,avcNalLenSize,
+                                       h264AnnexBScratch,auPtr,auLen)) continue;
 
             unsigned char* yuvDst[3] = {nullptr, nullptr, nullptr};
             SBufferInfo sDstBufInfo;
@@ -762,13 +642,14 @@ public:
                 int decH = sDstBufInfo.UsrData.sSystemBuffer.iHeight;
                 int strideY = sDstBufInfo.UsrData.sSystemBuffer.iStride[0];
                 int strideUV = sDstBufInfo.UsrData.sSystemBuffer.iStride[1];
-                if (decW > 0 && decH > 0) {
-                    width = decW;
-                    height = decH;
-                    convertYuv420pTo1080p(sDstBufInfo.pDst[0], sDstBufInfo.pDst[1], sDstBufInfo.pDst[2],
-                                          decW, decH, strideY, strideUV, dst1080p);
-                    return true;
-                }
+                // The decoder can delay B frames. Only publish the actual presentation
+                // index. Decode reference frames during catch-up without converting them.
+                const uint64_t stamp = sDstBufInfo.uiOutYuvTimeStamp;
+                outputIdx = stamp >= 2 ? int((stamp/2 - 1) % numFrames) : (outputIdx+1)%numFrames;
+                if (target>=0 && outputIdx!=target && ++skipped<8 &&
+                    (target-outputIdx+numFrames)%numFrames<numFrames/2) continue;
+                return converter.convert(sDstBufInfo.pDst[0],sDstBufInfo.pDst[1],sDstBufInfo.pDst[2],
+                                         decW,decH,strideY,strideUV,dst1080p,hd,full);
             }
         }
 #else
@@ -901,6 +782,34 @@ public:
         return true;
     }
 
+    // Resume from a sync sample after a practice seek. Nearby frames stay
+    // sequential, including the transition through the end of a loop.
+    bool advance(int cur,int want,uint32_t* dst) {
+        const int n=int(frameOffsets.size());
+        const int delta=(want-cur+n)%n;
+        if(delta>int(fps) || (want<cur && delta>n/2)) {
+            auto it=std::upper_bound(sync.begin(),sync.end(),uint32_t(want));
+            int key=it==sync.begin()?0:int(*--it);
+            if(want<cur || key>cur) {
+                if(!initH264Decoder()) return false;
+                h264NextPacketIdx=key;
+                outputIdx=key-1;
+            }
+        }
+        return decodeNextH264DisplayFrameToBuffer(dst,want);
+    }
+
+    // Single renderer pins its slot until the next request. Recheck publication
+    // in case a frame advanced between the first load and the pin.
+    const uint32_t* acquireFrame() {
+        int slot;
+        do {
+            slot=readyBufIdx.load();
+            reading.store(slot);
+        } while(slot!=readyBufIdx.load());
+        return slot<0 ? nullptr : frameBuf[slot];
+    }
+
     static void* decodeThreadFunc(void* arg) {
         Mp4VideoPlayer* self = (Mp4VideoPlayer*)arg;
         int writeSlot = 1;
@@ -909,11 +818,13 @@ public:
             int cur = self->decodedFrameIdx.load();
             if (want != cur && !self->frameOffsets.empty()) {
                 int activeSlot = self->readyBufIdx.load();
-                writeSlot = (activeSlot == 0) ? 1 : 0;
+                int pinned = self->reading.load();
+                writeSlot=0;
+                while(writeSlot==activeSlot || writeSlot==pinned) ++writeSlot;
                 if (self->isH264Stream) {
-                    if (self->decodeNextH264DisplayFrameToBuffer(self->frameBuf[writeSlot])) {
+                    if (self->advance(cur,want,self->frameBuf[writeSlot])) {
                         self->readyBufIdx.store(writeSlot);
-                        self->decodedFrameIdx.store(want);
+                        self->decodedFrameIdx.store(self->outputIdx);
                     } else {
                         sceKernelUsleep(1000);
                     }
@@ -941,8 +852,9 @@ public:
 
     bool open(const std::string& path) {
         close();
+        stopRequested.store(false);
         initBuffers();
-        if (!frameBuf[0] || !frameBuf[1]) {
+        if (!frameBuf[0] || !frameBuf[1] || !frameBuf[2]) {
             statusMsg = "MP4 ERR: Out of memory allocating 1080p framebuffers";
             return false;
         }
@@ -983,9 +895,12 @@ public:
                 snprintf(buf, sizeof(buf), "MP4 H264: %s (%dx%d @ %dfps)",
                          shortName.c_str(), width, height, (int)(fps + 0.5));
                 statusMsg = buf;
-                if (pthread_create(&decodeThread, nullptr, decodeThreadFunc, this) == 0) {
-                    threadRunning.store(true);
+                if (pthread_create(&decodeThread, nullptr, decodeThreadFunc, this) != 0) {
+                    close();
+                    statusMsg = "MP4 ERR: Cannot start decoder worker";
+                    return false;
                 }
+                threadRunning.store(true);
                 return true;
             }
         } else {
@@ -1003,9 +918,12 @@ public:
                 snprintf(buf, sizeof(buf), "MP4 1080P: %s (%dx%d @ %dfps)",
                          shortName.c_str(), width, height, (int)(fps + 0.5));
                 statusMsg = buf;
-                if (pthread_create(&decodeThread, nullptr, decodeThreadFunc, this) == 0) {
-                    threadRunning.store(true);
+                if (pthread_create(&decodeThread, nullptr, decodeThreadFunc, this) != 0) {
+                    close();
+                    statusMsg = "MP4 ERR: Cannot start decoder worker";
+                    return false;
                 }
+                threadRunning.store(true);
                 return true;
             }
         }
@@ -1035,8 +953,7 @@ public:
         }
         targetFrameIdx.store(fIdx);
 
-        int rSlot = readyBufIdx.load();
-        return rSlot < 0 ? nullptr : frameBuf[rSlot];
+        return acquireFrame();
     }
 
     // Stream live 1920x1080 MP4 video behind Title Screen / Song Selector with fast SWAR 2-channel tinting
@@ -1049,9 +966,8 @@ public:
         fIdx = fIdx % (int)frameOffsets.size();
         targetFrameIdx.store(fIdx);
 
-        int rSlot = readyBufIdx.load();
-        if (rSlot < 0 || !frameBuf[rSlot]) return false;
-        const uint32_t* src1080p = frameBuf[rSlot];
+        const uint32_t* src1080p = acquireFrame();
+        if (!src1080p) return false;
 
         if (tintAlpha256 <= 0) {
             memcpy(dst1080p, src1080p, (size_t)MP4_DEC_W * MP4_DEC_H * 4);
