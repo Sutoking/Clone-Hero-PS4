@@ -3060,7 +3060,8 @@ static int64_t g_playSeqCounter = 1;
 
 static void loadSongPlayStats() {
     g_songStatsMap.clear();
-    FILE* f = fopen("/data/GH/riff7_stats.ini", "rb");
+    FILE* f = fopen("/data/GH/riff8_stats.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff7_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff6_stats.ini", "rb");
     if (!f) f = fopen("/data/GH/riff5_stats.ini", "rb");
     if (!f) return;
@@ -3097,7 +3098,7 @@ static void loadSongPlayStats() {
 
 static void saveSongPlayStats() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff7_stats.ini", "wb");
+    FILE* f = fopen("/data/GH/riff8_stats.ini", "wb");
     if (!f) return;
     for (const auto& kv : g_songStatsMap) {
         if (kv.second.playCount > 0 || kv.second.lastPlayedSeq > 0 || kv.second.bestScore > 0) {
@@ -4315,7 +4316,7 @@ static void applyTiming(Game& game, int diff) {
 }
 static void saveUserSettings() {
     mkdir("/data/GH", 0777);
-    FILE* f = fopen("/data/GH/riff7_settings.ini", "wb");
+    FILE* f = fopen("/data/GH/riff8_settings.ini", "wb");
     if (!f) return;
     fprintf(f, "highway_theme=%d\n", fretboardTheme);
     fprintf(f, "random_highway=%d\n", g_randomHighwayEachSong ? 1 : 0);
@@ -4347,7 +4348,8 @@ static void saveUserSettings() {
 }
 
 static void loadUserSettings() {
-    FILE* f = fopen("/data/GH/riff7_settings.ini", "rb");
+    FILE* f = fopen("/data/GH/riff8_settings.ini", "rb");
+    if (!f) f = fopen("/data/GH/riff7_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff6_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff5_settings.ini", "rb");
     if (!f) f = fopen("/data/GH/riff4_settings.ini", "rb");
@@ -5093,7 +5095,9 @@ int main() {
             }
             ui.paper();
             ui.head("INPUT TEST",riff::modeLabel[g_input.mode.load()]);
-            ui.label(98,249,"FRET ROWS",stage::Label,ui.ink,930);
+            ui.label(98,249,"FRET ROWS",stage::Label,ui.ink,420);
+            ui.right(974,249,pad.split?"ROW DATA":riff::lanes(pad.buttons,riff::frets)?
+                     "BUTTONS ONLY":"TRY TWO COLORS",stage::Small,pad.split?stage::green:ui.accent,500);
             for(int row=0;row<2;++row){
                 const int y=339+row*77;
                 ui.label(100,y,row?"Solo":"Main",stage::Body,ui.secondary,240);
@@ -5104,6 +5108,9 @@ int main() {
                     if(!(bits&(1<<lane)))ui.disc(x,y,21,21,stage::night);
                 }
             }
+            ui.label(100,481,"Whammy",stage::Body,ui.secondary,240);
+            ui.meter(352,475,514,pad.whammy,255,stage::green);
+            ui.right(974,481,std::to_string(pad.whammy),stage::Body,stage::text,102);
             int threshold=g_tiltThreshold.load();
             const bool available=tiltFrom!=riff::NoTilt;
             const char* status=!available?"NO SIGNAL":!threshold?"OFF":d.tiltArmed?"ARMED":"LOWER NECK";
@@ -5115,7 +5122,7 @@ int main() {
             ui.label(100,661,"Raw   "+std::to_string(pad.tilt)+"       Trigger   "+std::to_string(threshold)+
                      "       Lifts   "+std::to_string(d.tiltFires),stage::Body,stage::text,911);
             ui.paragraph(100,747,904,!available?
-                "This input has no tilt data. Try USB with left / right. P1 can still activate Star Power.":
+                "Hold main green and add solo red. Move the bar and lift the neck. If both stay flat, try USB with left / right.":
                 tiltRest<0?"Hold the guitar normally and press P1 (R3) to set rest. Raise the neck and press it again to save.":
                 "Rest set at "+std::to_string(tiltRest)+". Hold the neck up and press P1 (R3) to save.",ui.secondary,stage::Body,43);
             ui.foot({{8,"Input source"},{5,"Return"}},"P1 / R3    Teach tilt");

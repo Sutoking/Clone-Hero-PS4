@@ -52,7 +52,9 @@ static void drawRiffPanel(uint32_t* fb, bool testing) {
         drawTextHD(fb,x+30,y+521,"Open / Read / Class / Buttons",sub,false,width-60);
         const riff::Port* gp = nullptr;
         for (auto& p : d.ports) if (p.connected && p.device == ORBIS_PAD_DEVICE_CLASS_GUITAR) gp = &p;
-        if (gp) snprintf(buf,sizeof buf,"Guitar link %d      Class parse %08X",gp->connection,unsigned(gp->parse));
+        if (gp && !d.usingUsb)
+            snprintf(buf,sizeof buf,"Class %08X   Ext %08X   Data %u / %u",unsigned(gp->parse),
+                     unsigned(gp->link.extResult),unsigned(gp->link.uniqueLength),unsigned(gp->link.extensionLength));
         else snprintf(buf,sizeof buf,"USB reports %u     User list %08X",d.usb.reports,unsigned(d.list));
         drawTextHD(fb,x+30,y+559,buf,sub,false,width-60);
         drawTextHD(fb,x+30,y+611,"Left / Right    Change input method",ink,false,width-60);

@@ -11,6 +11,11 @@ static int userCount = 1, opened = 0, closed = 0, filtered = 0;
 static OrbisPadData device[4]{};
 static bool borrow = false, failOpen = false, readError = false, failInfo = false;
 static ClassReport parsed{};
+static OrbisPadData extended{};
+int scePadReadStateExt(int h, OrbisPadData* p) {
+    if(h!=1 || !extended.connected)return -1;
+    *p=extended;return 0;
+}
 uint64_t sceKernelGetProcessTime() { return nowUs; }
 int sceUserServiceGetLoginUserIdList(OrbisUserServiceLoginUserIdList* l) {
     for (int i = 0; i < 4; ++i) l->userId[i] = i < userCount ? i + 1 : -1;
@@ -55,6 +60,7 @@ static void reportTests() {
         b[46] = a; b[47] = c;
         assert(decode(b,64,s));
         assert(lanes(s.buttons,frets) == (a|c));
+        assert(s.normal==a && s.solo==c);
     }
     b[46] = b[47] = 0;
     const unsigned flag[] = {0x20,0x40,0x80,0x10,0};
@@ -341,4 +347,77 @@ static void soloTests(){
     assert(g.notesHit==2 && !g.overstrums);
     puts("PASS   repeat solo taps on all five lanes, overlapping rows, grace, chords, open, hold and strum");
 }
-int main() { soloTests(); reportTests(); playTests(); controlTests(); customTimingTests(); routingTests(); readerTests(); }
+static void detailTests(){
+    auto flag=uint32_t(ORBIS_PAD_BUTTON_L3);
+    Port p;p.type=ORBIS_PAD_PORT_TYPE_SPECIAL;p.handle=1;
+    parsed={};parsed.valid=1;parsed.device=1;
+    OrbisPadData raw{};raw.connected=1;
+    raw.buttons=frets[0];
+    auto s=guitarData(p,raw);
+    raw.buttons|=flag|frets[1];
+    s=guitarData(p,raw);
+    assert(s.normal==1 && s.solo==2);
+    raw.buttons=flag|frets[1];
+    s=guitarData(p,raw);assert(!s.normal && s.solo==2);
+    raw.buttons=0;guitarData(p,raw);
+    raw.buttons=frets[0]|frets[1]|frets[2];
+    guitarData(p,raw);
+    raw.buttons|=flag|frets[3]|frets[4];
+    s=guitarData(p,raw);
+    assert(s.normal==7 && s.solo==24 && s.tiltSource==NoTilt);
+    puts("PASS   valid but empty guitar replies preserve main holds while solo aliases change");
+    device[1]={};device[1].connected=1;device[1].buttons=frets[0];
+    Input in;in.initial=1;
+    OrbisPadData sticks{};bool guitar=false;
+    auto poll=[&](){nowUs+=2100;return in.poll(sticks,guitar);};
+    poll();nowUs+=2100000;poll();assert(in.wantUsb.load());
+    in.usb.status=Live;
+    uint8_t packet[64]={1,128,128,128,128,8};
+    packet[44]=178;packet[45]=94;packet[46]=31;packet[47]=31;
+    assert(decode(packet,64,in.usb.state));
+    s=poll();
+    assert(in.live.usingUsb && s.normal==31 && s.solo==31 && s.whammy==178 && s.tilt==94);
+    in.usb={};in.finish();
+    puts("PASS   AUTO recovers both axes and ten held frets from USB after an empty native report");
+    device[1]={};parsed={};
+    parsed.valid=1;parsed.device=1;
+    for(int path=0;path<2;++path){
+        p.link={};extended={};raw={};raw.connected=1;
+        OrbisPadData& pd=path?raw:extended;
+        pd.connected=1;
+        uint8_t* b=path?pd.ext+6:pd.unknown+3;
+        auto& len=path?pd.ext[5]:pd.unknown[2];
+        auto read=[&](int main,int solo){
+            raw.buttons=pd.buttons=fretButtons(main|solo)|(solo?flag:0u);
+            b[3]=main;b[4]=solo;
+            return guitarData(p,raw);
+        };
+        b[1]=178;b[2]=94;
+        len=255;assert(read(31,31).tiltSource==NoTilt);
+        len=5;
+        assert(!read(1,0).split && !read(1,0).split);
+        s=read(1,2);
+        assert(s.split && s.normal==1 && s.solo==2);
+        assert(s.whammy==178 && s.tilt==94 && s.tiltSource==(path?ExtensionTilt:UniqueTilt));
+        Edges e;
+        for(int a=0;a<32;++a)for(int c=0;c<32;++c){
+            s=read(a,c);
+            auto hit=e.update(s,frets,true);
+            assert(s.split && hit.normal==a && hit.solo==c && hit.held==(a|c));
+        }
+        b[1]=b[2]=0;s=read(0,0);
+        assert(!s.buttons && !s.whammy && !s.tilt && s.tiltSource!=NoTilt);
+    }
+    puts("PASS   native data and extension bounds, confirmation, 1024 row pairs and release");
+    extended={};raw={};p.link={};
+    parsed.tilt=94;parsed.whammy=178;
+    for(int a=31;a>=0;--a)for(int c=31;c>=0;--c){
+        parsed.normal=a;parsed.solo=c;
+        raw.buttons=fretButtons(a|c)|(c?flag:0u);
+        s=guitarData(p,raw);
+        assert(s.normal==a && s.solo==c && s.split && s.tiltSource==PadTilt);
+    }
+    parsed={};
+    puts("PASS   class reports keep all 1024 main and solo pairs independent");
+}
+int main() { detailTests(); soloTests(); reportTests(); playTests(); controlTests(); customTimingTests(); routingTests(); readerTests(); }

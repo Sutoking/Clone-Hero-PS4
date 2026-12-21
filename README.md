@@ -1,16 +1,16 @@
-# Clone Hero PS4 • Riffmaster R7
+# Clone Hero PS4 • Riffmaster R8
 
-R7 adds a two-round calibration game, separate solo-fret input, a teachable tilt trigger and clearer Star Power cues. Pause and Quick Settings now use an opaque dark panel across themes. The renderer smooths menu edges and preloads fret graphics. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4). Console audio levels, frame pacing and input still need a hardware playthrough.
+R8 fixes a held main fret moving to the solo row when another color is pressed. Input Test shows the fret data source and live whammy and tilt values. AUTO can now try the receiver even if the PS4 identifies a guitar but supplies empty fields. This fork builds on [rieuxmin's PS4 homebrew](https://github.com/rieuxmin/Clone-Hero-PS4). The new input paths still need a console playthrough.
 
-## Install alongside R6
+## Install alongside R7
 
 1. Set the guitar's switch beside the charging port to **PS4**, insert its USB receiver and press the PS button. Check that the guitar controls the dashboard.
-2. Install `CloneHero-Riffmaster-1.63-R7.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R7**. Its title ID is `RIFM01636`. If prompted to replace an older release, cancel and check the filename.
+2. Install `CloneHero-Riffmaster-1.63-R8.pkg` through the homebrew Package Installer. Launch **Clone Hero PS4 - Riffmaster R8**. Its title ID is `RIFM01637`. If prompted to replace an older release, cancel and check the filename.
 3. On **Home**, press **Options** to open **Input Test**. A DualShock 4 works too. Set the controller down so its buttons don't affect the readings.
 4. Press each fret on both rows. Check that G, R, Y, B and O light up. Hold green and orange together, then strum once down and once up. Both counters should increase by one. Release everything and check that no fret stays lit.
 5. Press **Options** again. Open **Quickplay** with green, choose a song and difficulty, then press green to start.
 
-R6 (`RIFM01635`) can stay installed. R7 looks for its own settings and statistics first, then imports R6 or an older save if needed. Changes go to `/data/GH/riff7_settings.ini` and `/data/GH/riff7_stats.ini`. Song and background folders remain shared. Deleting a song affects both versions.
+R7 (`RIFM01636`) can stay installed. R8 looks for its own settings and statistics first, then imports R7 or an older save if needed. Changes go to `/data/GH/riff8_settings.ini` and `/data/GH/riff8_stats.ini`. Song and background folders remain shared. Deleting a song affects both versions.
 
 ## First run
 
@@ -26,7 +26,13 @@ Green applies both results, blue retries and red discards them. The test uses th
 
 ### Teach tilt and check the two rows
 
-On Home, press **Options**. Check that the raw tilt number changes as you lift the neck. Press **P1** (default R3) in your usual playing position, then press it again with the neck raised. Lower it until the display says **ARMED**. Each lift should increment **Lifts** just once. If the reading stays flat, switch input sources with left or right and check **USB**. Keep a DualShock available in case the receiver cannot be claimed. If no source supplies tilt, use the assigned Star Power button.
+On Home, press **Options** and select **AUTO**. Hold main green, then add solo red. Green should stay on the main row. Move the whammy bar and lift the neck separately. Watch the two meters and the numbers next to **Whammy / Tilt**.
+
+- **ROW DATA** means the game received fret masks. Hold all five colors on each row at once to check for ten lights.
+- **BUTTONS ONLY** means the game has to infer which row you pressed. It keeps held main colors in place as solo colors are added. The shared buttons cannot reveal both presses of the same color or reliably identify new main presses while the solo flag is held.
+- **Pad class**, **Pad data**, **Pad ext** and **USB HID** identify the source of the analog values. **NO SIGNAL** means there's no confirmed source yet. Try two different fret combinations so the game can check the extra PS4 data against the buttons.
+
+Check that the raw tilt number changes as you lift the neck. Press **P1** (default R3) in your usual playing position, then press it again with the neck raised. Lower it until the display says **ARMED**. Each lift should increment **Lifts** just once. If the reading stays flat, switch input sources with left or right and check **USB**. Keep a DualShock available in case the receiver cannot be claimed. If no source supplies tilt, use the assigned Star Power button.
 
 Hold green on the main row. Press and release solo green twice. On paths that report both rows you should see the solo indicator blink twice while the main one stays lit. **Settings → Gameplay → Solo assist** defaults to 35 ms of extra grace. A fresh solo press can play a matching gem without a strum. Repeated presses can count even when the other row is held. Holding one button by itself cannot collect repeated gems. Choose Off for regular chart rules. A device sending just one combined button mask cannot convey simultaneous presses on both rows.
 
@@ -126,11 +132,11 @@ The readers preserve authored lower difficulties. The five-fret path reads natur
 
 ## If the guitar stays silent
 
-In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R7 saves your input source for the next launch. The DualShock remains available in every mode.
+In Input Test, press D-pad **Left** or **Right** to change the method. Allow a few seconds for each one. R8 saves your input source for the next launch. The DualShock remains available in every mode.
 
 | Method | What it tries |
 | --- | --- |
-| AUTO | Standard and special PS4 ports for signed-in users. Tries USB if native guitar reports are unavailable. Digital Pad buttons continue working during the probe. |
+| AUTO | Standard and special PS4 ports for signed-in users. Tries USB if the native link has yet to supply both fret and analog data. Digital Pad buttons continue working during the probe. |
 | PAD | Native standard and special ports only. |
 | PAD + ID | Opens the special port with the Riffmaster PS4 vendor and product IDs. |
 | USB | Closes the special ports and requests direct input from the PS4 receiver. Standard controllers remain enabled. |
@@ -160,7 +166,7 @@ The input worker polls independently of the 512-sample audio buffer. Separate US
 
 ## Building with recorded misses
 
-The R5 recordings work unchanged in R7. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
+The R5 recordings work unchanged in R8. Supply a local folder of six recordings named `1.wav` through `6.wav`. Each file must be stereo 16-bit PCM, 48 kHz, 100–275 ms long. Trim leading silence and apply quick fades before building. A 2–3 ms fade-in and an 18–35 ms fade-out work well for short guitar attacks. Keep the WAVs outside the source tree.
 
 After setting up the toolchain below, run the build with the folder's absolute path.
 
@@ -181,6 +187,7 @@ The checked-in masks are ready to build. To regenerate them with Python 3 and Pi
 The upstream 1.63 tag points to a tree whose build version is 1.22. This branch imports the separate [1.63 release source archive](https://github.com/rieuxmin/Clone-Hero-PS4/releases/tag/1.63) before the Riffmaster changes.
 
 - Source archive SHA-256 `dbe165cad12f55816b613c25e73bf42c0052a0b155248c7dcf876189e4840059`
+- R8 test PKG with local WAVs, SHA-256 `304975dcfc1c755a3ca56e0e992fa3efd9d14d6c97061ce34e3ee726e64b2f7e` (9,961,472 bytes).
 - R7 test PKG with local WAVs, SHA-256 `38a00205c8819a7c43a347b2754fe85d134fa4e4509c886c1267b80e7b214d49` (9,961,472 bytes).
 - R6 test PKG with local WAVs, SHA-256 `c1b2f9588a19638861a0672499c589f8b77bd25fe0451339a97c7dcb2cbcfa14` (9,830,400 bytes).
 - R5 test PKG with local WAVs, SHA-256 `586f830920afb955a36de6f71624f8e01848535c178feec48e09620c17554b14` (8,585,216 bytes). Different recordings change this hash.
@@ -196,7 +203,7 @@ export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 ./build_pkg.sh
 ./tests/run.sh
-"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R7.pkg
+"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose CloneHero-Riffmaster-1.63-R8.pkg
 ```
 
 Run the host tests after building so the downloaded `dr_wav.h` is present. They use OpenOrbis types and simulated device calls.
@@ -206,7 +213,7 @@ Run the host tests after building so the downloaded `dr_wav.h` is present. They 
 - **Gameplay and display** cover timing boundaries, chords, HOPOs, taps, chart and MIDI parsing, section jumps, timing statistics, highway motion at all 64 difficulty/speed combinations, menu options and screen rendering.
 - **Audio** covers all 15 cooldowns, mixed and separate tracks, gain and headroom, stereo channels, clip lengths, incompatible WAVs, whole-bank fallback, pitch and level ranges, crowd volume and guitar dip.
 
-The R7 test package passed 29 package checks. All 35 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
+The R8 test package passed 29 package checks. All 35 non-metadata files, including the six recordings, matched the staging files after extraction. Package checks cannot establish boot or hardware compatibility.
 
 ### Input references
 

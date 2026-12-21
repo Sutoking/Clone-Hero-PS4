@@ -15,8 +15,8 @@ constexpr uint32_t frets[] = {
 constexpr uint32_t power = ORBIS_PAD_BUTTON_R3 | ORBIS_PAD_BUTTON_TOUCH_PAD | ORBIS_PAD_BUTTON_R2;
 constexpr uint32_t strum = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN;
 constexpr uint32_t intercepted = 0x80000000u;
-enum TiltSource { NoTilt, PadTilt, UsbTilt };
-constexpr const char* tiltLabel[] = {"No tilt data", "PS4 guitar", "USB receiver"};
+enum TiltSource { NoTilt, PadTilt, UsbTilt, UniqueTilt, ExtensionTilt };
+constexpr const char* tiltLabel[] = {"No axes", "Pad class", "USB HID", "Pad data", "Pad ext"};
 inline int tiltRelease(int threshold) { return std::max(0, threshold - 20); }
 // A deliberate lift must travel far enough for both the trigger and release.
 inline int learnTilt(int rest, int high) {
@@ -29,6 +29,7 @@ struct State {
     uint8_t x = 128, y = 128;
     uint8_t normal = 0, solo = 0;
     TiltSource tiltSource = NoTilt;
+    bool split = false;
 };
 inline uint32_t fretButtons(unsigned mask) {
     uint32_t b = 0;
@@ -40,9 +41,31 @@ inline int lanes(uint32_t buttons, const uint32_t* map) {
     for (int i = 0; i < 5; ++i) if (buttons & map[i]) mask |= 1 << i;
     return mask;
 }
+// L3 is a single modifier for all five aliases. Only assign *new* colours
+// to the solo row. No such flag can identify two presses of the same colour.
+struct RowHistory {
+    uint8_t main=0, solo=0;
+    void apply(State& s, bool modifier, bool separate) {
+        int mask=lanes(s.buttons,frets);
+        if(separate){
+            main=s.normal;
+            solo=s.solo;
+            // Class fields can omit a face-button alias on some devices.
+            int extra=mask & ~(main|solo);
+            s.split=!extra;
+        }else if(!modifier){
+            main=mask;solo=0;
+        }else{
+            main &= mask;
+            solo=mask & ~main;
+        }
+        s.normal=main;s.solo=solo;
+    }
+};
+
 // Layout from PlasticBand's PS4 Rock Band guitar reports, including report ID.
 // The two fret rows have independent bits. L3 alone is the headstock stick click.
-inline bool decode(const uint8_t* p, size_t n, State& s) {
+inline bool decode(const uint8_t* p, size_t n, State& s, RowHistory* rows=nullptr) {
     s = {};
     if (!p || n != 64 || p[0] != 1 || (p[5] & 15) > 8 || (p[31] & 4)) return false;
     const uint32_t u = ORBIS_PAD_BUTTON_UP, d = ORBIS_PAD_BUTTON_DOWN;
@@ -60,8 +83,8 @@ inline bool decode(const uint8_t* p, size_t n, State& s) {
     if (p[7] & 0x02) s.buttons |= ORBIS_PAD_BUTTON_TOUCH_PAD;
     s.normal = p[46] & 31;
     s.solo = p[47] & 31;
-    if (!(s.normal | s.solo) && (p[6] & 0x40))
-        s.solo = lanes(s.buttons, frets);
+    RowHistory scratch;
+    (rows?*rows:scratch).apply(s,p[6]&0x40,(s.normal|s.solo) || !lanes(s.buttons,frets));
     s.tiltSource = UsbTilt;
     s.whammy = p[44];
     s.tilt = p[45];

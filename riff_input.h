@@ -22,7 +22,53 @@ struct UsbSample {
     int result = 0;
     uint32_t reports = 0;
 };
+// OpenOrbis names these arrays ext and unknown. Only inspect the bounded
+// extension and device-unique payloads described by the PS4 Pad layout.
+// A payload is NOT itself a USB report. Accept a candidate only after its
+// two independent masks agree with the actual buttons on distinct chords.
+static_assert(offsetof(OrbisPadData,ext)==88 && offsetof(OrbisPadData,unknown)==105);
+struct Payload {
+    int offset=-1;
+    uint8_t first[9]{};
+    bool read(const uint8_t* bytes,int len,int capacity,int mask,bool modifier,
+              State& s,TiltSource source) {
+        if(len<4 || len>capacity)return false;
+        int found=-1;
+        for(int i=0;i+4<=len;++i){
+            if(offset>=0 && i!=offset)continue;
+            const auto* b=bytes+i; // whammy, tilt, main, solo
+            if((b[2]|b[3])!=mask || (b[3] && !modifier && offset<0)){
+                first[i]=0; continue;
+            }
+            if(offset<0){
+                if(!mask || (modifier && !b[3]))continue;
+                // A repeated sample is not independent evidence. Two
+                // colours, or both rows reporting the same bit, suffice.
+                if(!(b[2]&b[3]) && (!first[i] || first[i]==mask)){
+                    first[i]=mask; continue;
+                }
+            }
+            if(found>=0)return false;
+            found=i;
+        }
+        if(found<0)return false;
+        offset=found;
+        s.whammy=bytes[found];s.tilt=bytes[found+1];
+        s.normal=bytes[found+2];s.solo=bytes[found+3];
+        s.tiltSource=source;
+        return true;
+    }
+};
+struct GuitarLink {
+    RowHistory rows;
+    Payload unique,extension;
+    bool axes=false, classAxes=false, split=false, extended=false;
+    int extResult=-1;
+    uint64_t nextProbe=0;
+    uint8_t uniqueLength=0,extensionLength=0;
+};
 struct Port {
+    GuitarLink link{};
     int uid = -1, type = 0, handle = -1, openResult = 0, result = 0;
     int device = -1, connection = -1, parse = -1;
     bool owned = false, connected = false, filtered = false;
@@ -54,7 +100,7 @@ struct Port {
         if (handle < 0) return false;
         result = scePadReadState(handle, &pd);
         if (result != 0 || !pd.connected || (pd.buttons & intercepted)) {
-            connected = false;
+            connected = false; link={};
             if (result != 0 && uint32_t(result) != ORBIS_PAD_ERROR_DEVICE_NOT_CONNECTED && ++errors >= 12) {
                 if (owned) scePadClose(handle);
                 owned = false; handle = -1;
@@ -62,6 +108,7 @@ struct Port {
             return false;
         }
         if (!connected || refresh || pd.count != count) {
+            if(!connected || pd.count!=count)link={};
             OrbisPadInformation info{};
             if (scePadGetControllerInformation(handle, &info) == 0) {
                 device = info.deviceClass; connection = info.connectionType;
@@ -87,20 +134,68 @@ inline State guitarData(Port& port, const OrbisPadData& pd) {
     s.buttons = pd.buttons & ~uint32_t(ORBIS_PAD_BUTTON_L3);
     // Some special ports leave all analog fields zero at rest.
     if (pd.leftStick.x || pd.leftStick.y) { s.x = pd.leftStick.x; s.y = pd.leftStick.y; }
-    if (port.special() || port.device == ORBIS_PAD_DEVICE_CLASS_GUITAR) {
-        ClassReport c{};
-        port.parse = parseClass(port.handle, &pd, &c);
-        if (port.parse == 0 && c.valid && c.device == ORBIS_PAD_DEVICE_CLASS_GUITAR) {
-            s.normal = c.normal & 31;
-            s.solo = c.solo & 31;
-            s.buttons |= fretButtons(s.normal | s.solo);
-            s.tiltSource = PadTilt;
-            s.whammy = c.whammy; s.tilt = c.tilt;
+    auto& link=port.link;
+    const bool modifier=pd.buttons & ORBIS_PAD_BUTTON_L3;
+    const int aliases=lanes(s.buttons,frets);
+    ClassReport c{};
+    port.parse=parseClass(port.handle,&pd,&c);
+    auto valid=[](const ClassReport& r,int rc){
+        return rc==0 && r.valid && r.device==ORBIS_PAD_DEVICE_CLASS_GUITAR;
+    };
+    bool parsed=valid(c,port.parse);
+    if(!parsed)c={};
+    // Some firmware gives the class tag but leaves the fields zero. Probe
+    // the extended reader without dropping ordinary digital input on errors.
+    OrbisPadData extra{};
+    const OrbisPadData* data=&pd;
+    const uint64_t now=sceKernelGetProcessTime();
+    if((!link.axes || !link.split || link.extended) && now>=link.nextProbe){
+        link.extResult=scePadReadStateExt(port.handle,&extra);
+        if(link.extResult!=0 || !extra.connected){
+            link.extended=false;
+            link.nextProbe=now+1000000;
+        }else if(!(extra.buttons&intercepted) && lanes(extra.buttons,frets)==aliases &&
+                 !((pd.buttons^extra.buttons)&ORBIS_PAD_BUTTON_L3)){
+            ClassReport other{};
+            int rc=parseClass(port.handle,&extra,&other);
+            if(valid(other,rc)){
+                // A partial reply must not erase good fields from the other reader.
+                if(!(c.normal|c.solo) && (other.normal|other.solo)){
+                    c.normal=other.normal;c.solo=other.solo;
+                    link.extended=true;
+                }
+                if(!(c.whammy|c.tilt) && (other.whammy|other.tilt)){
+                    c.whammy=other.whammy;c.tilt=other.tilt;
+                    link.extended=true;
+                }
+                parsed=true;
+            }
+            if((extra.unknown[2] && !pd.unknown[2]) || (extra.ext[5] && !pd.ext[5])){
+                data=&extra;link.extended=true;
+            }
+            if(!link.extended)link.nextProbe=now+100000;
         }
     }
-    // L3 doubles as the solo modifier on a guitar exposing only button aliases.
-    if (!(s.normal | s.solo) && (pd.buttons & ORBIS_PAD_BUTTON_L3))
-        s.solo = lanes(s.buttons, frets);
+    link.uniqueLength=data->unknown[2];
+    link.extensionLength=data->ext[5];
+    if(parsed && (c.whammy || c.tilt))link.classAxes=true;
+    const bool classRows=parsed && (c.normal || c.solo || (!aliases && link.split));
+    bool payload=false;
+    if(!link.classAxes || !classRows){
+        payload=link.unique.read(data->unknown+3,link.uniqueLength,12,aliases,modifier,s,UniqueTilt) ||
+                link.extension.read(data->ext+6,link.extensionLength,10,aliases,modifier,s,ExtensionTilt);
+    }
+    if(classRows && (!payload || (c.normal&c.solo))){
+        s.normal=c.normal&31;s.solo=c.solo&31;
+    }
+    if(parsed && link.classAxes){
+        s.whammy=c.whammy;s.tilt=c.tilt;
+        s.tiltSource=PadTilt;
+    }
+    if(s.whammy || s.tilt)link.axes=true;
+    if(s.normal || s.solo)link.split=true;
+    s.buttons|=fretButtons(s.normal|s.solo);
+    link.rows.apply(s,modifier,payload || classRows);
     return s;
 }
 
@@ -168,6 +263,7 @@ struct Input {
                 sample.status = Busy; publish(sample); sceUsbdClose(h); delay(1800); continue;
             }
             sample.status = Reading; publish(sample);
+            RowHistory rows;
             uint64_t good = sceKernelGetProcessTime();
             while (!stop.load() && wantUsb.load()) {
                 uint8_t b[64]{}; int n = 0;
@@ -177,7 +273,7 @@ struct Input {
                     sample.status = TransferError; sample.result = rc; break;
                 }
                 if (rc != 0) { sample.status = TransferError; sample.result = rc; break; }
-                if (!decode(b, n, sample.state)) {
+                if (!decode(b, n, sample.state, &rows)) {
                     sample.status = BadPacket; sample.result = n; break;
                 }
                 good = sceKernelGetProcessTime();
@@ -246,6 +342,7 @@ struct Input {
         isGuitar = false;
         bool havePad = false, interceptedNow = false;
         State native{};
+        bool usable=false;
         for (Port& p : live.ports) {
             if (p.handle < 0) continue;
             OrbisPadData pd{};
@@ -259,7 +356,9 @@ struct Input {
                 if (p.device == ORBIS_PAD_DEVICE_CLASS_GUITAR) ++live.guitars;
                 if (m == Usb) continue;
                 State g = guitarData(p, pd);
-                if (g.tiltSource != NoTilt) lastGuitar = now;
+                // Class identity alone does not prove analog or split-row support.
+                usable |= p.link.axes && p.link.split && g.tiltSource!=NoTilt;
+                native.split |= g.split;
                 native.buttons |= g.buttons;
                 native.normal |= g.normal;
                 native.solo |= g.solo;
@@ -277,7 +376,8 @@ struct Input {
             }
         }
         // Give the OS first chance. Never double-count a report from both drivers.
-        bool tryUsb = m == Usb || (m == Auto && native.tiltSource == NoTilt && now - started > 2000000 &&
+        if(usable)lastGuitar=now;
+        bool tryUsb = m == Usb || (m == Auto && !usable && now - started > 2000000 &&
                                    (!lastGuitar || now - lastGuitar > 5000000));
         wantUsb.store(tryUsb);
         live.usingUsb = tryUsb && !interceptedNow && live.usb.status == Live;
